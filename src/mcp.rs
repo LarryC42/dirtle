@@ -259,7 +259,7 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         }
         "set_view" => {
             let text = str_arg(a, "mode")?;
-            let mode = explorer::ViewMode::parse(&text).ok_or_else(|| format!("mode must be list, icons, treemap or blocks, got '{text}'"))?;
+            let mode = explorer::ViewMode::parse(&text).ok_or_else(|| format!("mode must be list, icons, treemap, blocks, types or cone, got '{text}'"))?;
             act(ex, Action::SetView(mode))
         }
 
@@ -295,6 +295,24 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         "treemap_drill" => act(ex, Action::DrillDown(PathBuf::from(str_arg(a, "path")?))),
         "treemap_up" => act(ex, Action::TmUp),
         "treemap_reset" => act(ex, Action::TmReset),
+        "types_scan" => {
+            // Scans the current folder and everything under it, then reports each extension.
+            ex.lock().unwrap().apply(Action::SetView(explorer::ViewMode::Types))?;
+            ex.lock().unwrap().apply(Action::TypesRescan)?;
+            wait_idle(ex, std::time::Duration::from_secs(120), false);
+            let e = ex.lock().unwrap();
+            let groups: Vec<Value> = e.types.groups.iter().map(|g| json!({"ext": g.ext, "files": g.files.len(), "bytes": g.bytes})).collect();
+            Ok(json!({"root": e.types.root.as_ref().map(|p| p.display().to_string()), "scanning": e.types.scanning, "types": groups}))
+        }
+        "types_files" => {
+            let ext = str_arg(a, "ext")?.trim_start_matches('.').to_lowercase();
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+            let mut e = ex.lock().unwrap();
+            e.apply(Action::TypesPick(Some(ext)))?;
+            let g = e.types.picked().ok_or("nothing picked")?;
+            let files: Vec<Value> = g.files.iter().take(limit).map(|f| json!({"path": f.path.display().to_string(), "bytes": f.size})).collect();
+            Ok(json!({"ext": g.ext, "total_files": g.files.len(), "bytes": g.bytes, "files": files}))
+        }
 
         other => Err(format!("unknown tool '{other}'")),
     }
@@ -353,7 +371,7 @@ fn tool_defs() -> Vec<Value> {
         tool("set_sort", "Sort the list by name, modified, type or size.",
             json!({"key": s("name | modified | type | size"), "ascending": b("default true")}), &["key"]),
         tool("set_filter", "Filter visible items by substring (empty clears).", json!({"text": s("filter text")}), &["text"]),
-        tool("set_view", "Switch the view: list, icons (large icons), treemap or blocks.", json!({"mode": s("list | icons | treemap | blocks")}), &["mode"]),
+        tool("set_view", "Switch the view: list, icons (large icons), treemap, blocks, types (sizes by extension) or cone (3D tree).", json!({"mode": s("list | icons | treemap | blocks | types | cone")}), &["mode"]),
         tool("set_visibility", "Show hidden items: those with the hidden attribute or a name starting with '.' (such as .git).",
             json!({"hidden": {"type": "boolean", "description": "true shows hidden files and folders"}}), &[]),
 
@@ -374,6 +392,8 @@ fn tool_defs() -> Vec<Value> {
         tool("treemap_drill", "Drill the treemap into a folder.", json!({"path": s("folder path")}), &["path"]),
         tool("treemap_up", "Treemap: go up one level.", json!({}), &[]),
         tool("treemap_reset", "Treemap: return to the tab's folder.", json!({}), &[]),
+        tool("types_scan", "Sizes by file extension for the current folder and everything under it. Switches to the types view.", json!({}), &[]),
+        tool("types_files", "After types_scan: the files with one extension, largest first, with full paths. Use delete to remove them.", json!({"ext": s("extension, such as png; empty for files with none"), "limit": json!({"type": "integer", "description": "most files to return (default 200)"})}), &["ext"]),
     ]
 }
 

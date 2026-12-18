@@ -23,6 +23,8 @@ pub enum Icon {
     List,
     Treemap,
     Blocks,
+    Types,
+    Cone,
     Preview,
     Sidebar,
     Grid,
@@ -333,6 +335,23 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32, vivid: bo
                 a.fill(&[(cx - half, top + q), (cx, top + 2.0 * q), (cx, base + 2.0 * q), (cx - half, base + q)], colours[1]);
                 a.fill(&[(cx, top + 2.0 * q), (cx + half, top + q), (cx + half, base + q), (cx, base + 2.0 * q)], colours[2]);
                 a.fill(&[(cx, top), (cx + half, top + q), (cx, top + 2.0 * q), (cx - half, top + q)], colours[0]);
+            }
+        }
+        Icon::Types => {
+            // Three bars of different heights with a dot under each: sizes by kind.
+            for (x, top, colours) in [(2.6, 9.0, VIOLET), (7.8, 3.0, AMBER), (13.0, 6.4, TEAL)] {
+                a.rrect(x, top, x + 4.4, 14.2, 1.2, colours);
+                a.dot(x + 2.2, 16.8, 1.1, colours.1);
+            }
+        }
+        Icon::Cone => {
+            // A cone seen from the side: a point at the top, a ring of cards round the rim.
+            a.fill(&[(10.0, 3.0), (17.6, 14.2), (10.0, 17.4), (2.4, 14.2)], (rgb(70, 132, 150), rgb(34, 70, 92)));
+            a.path(&[(10.0, 3.0), (2.4, 14.2)], 1.0, LINE_TEAL);
+            a.path(&[(10.0, 3.0), (17.6, 14.2)], 1.0, LINE_TEAL);
+            a.rrect(7.6, 1.2, 12.4, 4.8, 1.2, AMBER);
+            for (x, y, colours) in [(0.6, 12.4, SKY), (7.6, 15.2, VIOLET), (14.6, 12.4, TEAL)] {
+                a.rrect(x, y, x + 4.8, y + 3.4, 1.0, colours);
             }
         }
         Icon::Preview => a.photo(1.6, 3.2, 18.4, 16.8),

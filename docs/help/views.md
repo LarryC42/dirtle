@@ -1,8 +1,8 @@
-# Views: list, large icons, treemap, blocks
+# Views: list, large icons, treemap, blocks, by type, cone tree
 
-Dirtle shows a folder four ways. Press **F4** to step through them in order, or use the four view buttons in the title bar.
+Dirtle shows a folder six ways. Press **F4** to step through them in order, or use the six view buttons in the title bar.
 
-**List** → **Large icons** → **Treemap** → **Blocks** → back to List
+**List** → **Large icons** → **Treemap** → **Blocks** → **By type** → **Cone tree** → back to List
 
 ## List
 
@@ -63,6 +63,54 @@ Names appear on the roofs once you zoom in far enough. The filter narrows the ci
 Heights use a compressed scale, so small items stay visible beside huge ones. Use the [treemap](#treemap) when you need true proportions.
 
 ![The Blocks view of the Windows folder: folders in amber, programs in blue](../img/blocks.png)
+
+## By type
+
+Answers "which kinds of file are using the space?" Dirtle looks through the folder **and every folder below it**, and adds up the files by extension.
+
+- Each extension is one tower. Its height is the total size of all files with that extension.
+- Towers stand in the same districts as the Blocks view: Pictures, Documents, Code and so on.
+- Files with no extension are grouped as **(none)**.
+- A large folder takes a while. A count of files found so far shows while it works.
+
+**Click a tower** to list its files below the city, largest first, each with its full path.
+
+| To | Do this |
+|---|---|
+| Choose a file | Click it |
+| Choose more | **Ctrl+click**, or **Shift+click** for a run |
+| Choose every file of this type | **Choose all**, or **Ctrl+A** |
+| Delete the chosen files | The bin button above the list, or **Ctrl+Delete** |
+| Open a file | Double-click it |
+| Close the list | The **X** above it, or click the tower again |
+
+Deleted files go to the Recycle Bin, so you can get them back. The towers shrink at once; there is no second scan.
+
+In this view, Delete always means the files chosen in this list. It never touches what was selected in another view. Cut and Rename are switched off here.
+
+The round-arrow button beside the heading scans the folder again.
+
+![By type: the .sys tower is picked and its files are listed with full paths](../img/types.png)
+
+## Cone tree
+
+A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder is on the left. Its contents stand around a ring to its right. Each folder in that ring has a ring of its own contents further right.
+
+- Near cards are large and bright. Far cards are smaller and fade into the room.
+- Folder cards are cream. File cards are white, with a coloured stripe for their kind.
+- The bar along the foot of a card compares its size with the biggest item in its ring.
+- Shadows on the floor show where each card stands in depth.
+
+| To | Do this |
+|---|---|
+| Bring a card to the front | Click it. The tree turns. |
+| Go into a folder, or open a file | Double-click the card |
+| Turn the tree by hand | Drag up or down on the background |
+| Zoom | Scroll the mouse wheel |
+
+The tree is two levels deep. Each ring shows at most 40 items, folders first; a note at the top says how many are not drawn. Go into a folder to see more of it. Drag and drop does not work in this view.
+
+![The cone tree of a project folder](../img/cone.png)
 
 ## Icons and thumbnails load in the background
 

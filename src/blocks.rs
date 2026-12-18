@@ -46,8 +46,7 @@ pub fn district(is_dir: bool, ext: &str) -> usize {
 
 /// One item going into the city.
 pub struct Item {
-    pub is_dir: bool,
-    pub ext: String,
+    pub district: usize,
     pub size: u64,
 }
 
@@ -85,7 +84,7 @@ pub struct City {
 pub fn layout(items: &[Item]) -> City {
     let mut groups: Vec<Vec<usize>> = vec![Vec::new(); DISTRICTS.len()];
     for (i, it) in items.iter().enumerate() {
-        groups[district(it.is_dir, &it.ext)].push(i);
+        groups[it.district].push(i);
     }
     let biggest = items.iter().map(|i| i.size).max().unwrap_or(0);
     let scale = ((biggest + 1) as f32).ln().max(1.0);
@@ -142,6 +141,24 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// Call each frame with the folder shown. A new folder starts a new city.
+    pub fn enter(&mut self, key: &Option<PathBuf>) {
+        if self.key != *key {
+            self.key = key.clone();
+            self.rebuild();
+        }
+    }
+
+    /// Lets the blocks rise again, from a fresh camera.
+    pub fn rebuild(&mut self) {
+        self.since = Instant::now();
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.0;
+        self.count = usize::MAX;
+    }
+}
+
 /// What the caller must act on.
 #[derive(Default)]
 pub struct Out {
@@ -153,13 +170,32 @@ pub struct Out {
     pub measure: bool,
 }
 
+/// One block to draw.
+pub struct Tile {
+    pub name: String,
+    pub district: usize,
+    pub size: u64,
+    pub selected: bool,
+    pub focused: bool,
+}
+
+/// What happened in a drawn city. Indices are into the tiles given.
+pub struct CityOut {
+    pub resp: egui::Response,
+    pub hovered: Option<usize>,
+    /// A drag began on this tile; true when with the right button.
+    pub drag: Option<(usize, bool)>,
+    /// Where each drawn tile is on screen.
+    pub bounds: Vec<(usize, Rect)>,
+}
+
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
 fn glass(c: Color32, alpha: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0) as u8)
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha.min(1.0) * 255.0) as u8)
 }
 
 fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
@@ -189,38 +225,23 @@ fn faces(p: &impl Fn(f32, f32, f32) -> Pos2, b: &Block, h: f32, lift: f32) -> [[
     ]
 }
 
-/// Draws the city for the tab's folder and turns clicks into actions.
-pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut State, out: &mut Vec<Action>) -> Out {
-    let mut ret = Out::default();
-    let entries: Vec<&crate::explorer::Entry> = t.view.iter().map(|&i| &t.entries[i]).filter(|e| !e.is_parent).collect();
-    let size_of = |e: &crate::explorer::Entry| if e.is_dir { sizes.get(&e.path).copied().unwrap_or(0) } else { e.size };
-    let items: Vec<Item> = entries.iter().map(|e| Item { is_dir: e.is_dir, ext: e.ext.clone(), size: size_of(e) }).collect();
-
-    if st.key != *t.cur() {
-        st.key = t.cur().clone();
-        st.since = Instant::now();
-        st.pan = Vec2::ZERO;
-        st.zoom = 1.0;
-        st.count = usize::MAX;
-    }
-    if st.count != entries.len() && !t.loading {
-        st.count = entries.len();
-        ret.measure = true;
-    }
-
+/// Draws a city of `tiles` in the space left, with zooming, panning and hovering.
+pub fn city(ui: &mut egui::Ui, tiles: &[Tile], st: &mut State, empty: &str) -> CityOut {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    // A faint glow behind the city, like a lit floor.
     painter.rect_filled(rect, 0.0, theme::WELL);
     // Many faint discs add up to a soft pool of light with no visible edge.
     for k in 0..28 {
         let r = rect.width().min(rect.height() * 1.6) * (0.72 - k as f32 * 0.024);
         painter.circle_filled(rect.center() + egui::vec2(0.0, rect.height() * 0.08), r, Color32::from_rgba_unmultiplied(70, 160, 200, 1));
     }
-    if entries.is_empty() {
-        painter.text(rect.center(), Align2::CENTER_CENTER, "Nothing here to build with.", egui::FontId::proportional(15.0), theme::TEXT_WEAK);
+    let mut ret = CityOut { resp, hovered: None, drag: None, bounds: Vec::new() };
+    if tiles.is_empty() {
+        painter.text(rect.center(), Align2::CENTER_CENTER, empty, egui::FontId::proportional(15.0), theme::TEXT_WEAK);
         return ret;
     }
+    let resp = &ret.resp;
+    let items: Vec<Item> = tiles.iter().map(|t| Item { district: t.district, size: t.size }).collect();
     let city = layout(&items);
 
     // Zoom with the wheel, keeping the middle of the view where it is.
@@ -241,7 +262,7 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
     let origin = rect.center() - mid + st.pan;
     let p = |x: f32, y: f32, z: f32| origin + egui::vec2((x - y) * u, (x + y) * u * 0.5 - z * u * RISE);
 
-    // Blocks rise out of the ground when a folder opens, the back rows first.
+    // Blocks rise out of the ground when a city is new, the back rows first.
     let age = st.since.elapsed().as_secs_f32();
     let rise = |b: &Block| {
         let k = ((age - (b.x + b.y) as f32 * 0.02) / 0.5).clamp(0.0, 1.0) - 1.0;
@@ -254,7 +275,6 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
     // Which block is under the pointer: the nearest one drawn there.
     let hit = |pos: Pos2| city.blocks.iter().rev().find(|b| faces(&p, b, b.h * rise(b), 0.0).iter().any(|q| inside(q, pos))).map(|b| b.item);
     let hovered = resp.hover_pos().and_then(hit);
-    let mods = ui.input(|i| i.modifiers);
 
     // The ground: one lit plot for each district.
     for plot in &city.plots {
@@ -273,15 +293,16 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
     }
 
     for b in &city.blocks {
-        let e = entries[b.item];
+        let tile = &tiles[b.item];
         let hot = hovered == Some(b.item);
-        let lift = ui.ctx().animate_bool_with_time(resp.id.with(("lift", &e.path)), hot, 0.14) * 0.4;
+        let lift = ui.ctx().animate_bool_with_time(resp.id.with(("lift", b.item)), hot, 0.14) * 0.4;
         let quads = faces(&p, b, b.h * rise(b), lift);
         let bounds = Rect::from_points(&quads.concat());
         if !rect.intersects(bounds) {
             continue;
         }
-        let selected = t.selected.contains(&e.path);
+        ret.bounds.push((b.item, bounds.intersect(rect)));
+        let selected = tile.selected;
         let c = COLOURS[b.district];
         let boost = if selected { 0.28 } else { lift * 0.5 };
         if lift > 0.0 {
@@ -297,13 +318,13 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
         // A streak of light across the top, as on glass.
         let top = quads[0];
         painter.line_segment([top[0] + (top[3] - top[0]) * 0.22, top[1] + (top[2] - top[1]) * 0.22], Stroke::new(1.0, Color32::from_white_alpha(70)));
-        if t.focus.and_then(|f| t.view.get(f)).is_some_and(|&i| t.entries[i].path == e.path) {
+        if tile.focused {
             painter.add(egui::Shape::closed_line(top.to_vec(), Stroke::new(2.0, theme::ACCENT_LIGHT)));
         }
         // The name sits on the roof when there is room for it.
         if u >= 26.0 || hot || selected {
             let room = if hot || selected { 40 } else { (u * 1.5 / 6.2) as usize };
-            let name: String = if e.name.chars().count() > room { e.name.chars().take(room.saturating_sub(1)).chain(['…']).collect() } else { e.name.clone() };
+            let name: String = if tile.name.chars().count() > room { tile.name.chars().take(room.saturating_sub(1)).chain(['…']).collect() } else { tile.name.clone() };
             let centre = top[0] + (top[2] - top[0]) * 0.5;
             let font = egui::FontId::proportional(if hot || selected { 12.5 } else { 10.5 });
             let galley = painter.layout_no_wrap(name, font, Color32::WHITE);
@@ -313,9 +334,6 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
             }
             painter.galley(at + egui::vec2(0.0, 1.0), galley.clone(), Color32::from_black_alpha(200));
             painter.galley(at, galley, Color32::WHITE);
-        }
-        if e.is_dir {
-            ret.zones.push((bounds.intersect(rect), e.path.clone()));
         }
     }
 
@@ -331,12 +349,12 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
         painter.galley(at, galley, Color32::WHITE);
     }
 
-    // Input. A drag that starts on a block carries it; one that starts on the ground pans.
+    // A drag that starts on a block carries it; one that starts on the ground pans.
     let pressed_on = ui.input(|i| i.pointer.press_origin()).and_then(hit);
     for (button, right) in [(egui::PointerButton::Primary, false), (egui::PointerButton::Secondary, true)] {
         if resp.drag_started_by(button) {
             match pressed_on {
-                Some(i) => ret.drag = Some((entries[i].path.clone(), right)),
+                Some(i) => ret.drag = Some((i, right)),
                 None => st.panning = !right,
             }
         }
@@ -348,17 +366,44 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
             st.panning = false;
         }
     }
-    if let Some(i) = hovered {
+    ret.hovered = hovered;
+    ret
+}
+
+/// Draws the city for the tab's folder and turns clicks into actions.
+pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut State, out: &mut Vec<Action>) -> Out {
+    let mut ret = Out::default();
+    let entries: Vec<&crate::explorer::Entry> = t.view.iter().map(|&i| &t.entries[i]).filter(|e| !e.is_parent).collect();
+    let size_of = |e: &crate::explorer::Entry| if e.is_dir { sizes.get(&e.path).copied().unwrap_or(0) } else { e.size };
+    st.enter(t.cur());
+    if st.count != entries.len() && !t.loading {
+        st.count = entries.len();
+        ret.measure = true;
+    }
+    let focus = t.focus.and_then(|f| t.view.get(f)).map(|&i| &t.entries[i].path);
+    let tiles: Vec<Tile> = entries
+        .iter()
+        .map(|e| Tile { name: e.name.clone(), district: district(e.is_dir, &e.ext), size: size_of(e), selected: t.selected.contains(&e.path), focused: focus == Some(&e.path) })
+        .collect();
+    let got = city(ui, &tiles, st, "Nothing here to build with.");
+    for (i, rect) in &got.bounds {
+        if entries[*i].is_dir {
+            ret.zones.push((*rect, entries[*i].path.clone()));
+        }
+    }
+    ret.drag = got.drag.map(|(i, right)| (entries[i].path.clone(), right));
+    if let Some(i) = got.hovered {
         let e = entries[i];
-        if resp.double_clicked() {
+        let mods = ui.input(|i| i.modifiers);
+        if got.resp.double_clicked() {
             out.push(Action::Open(e.path.clone()));
-        } else if resp.clicked() {
+        } else if got.resp.clicked() {
             out.push(Action::Select { paths: vec![e.path.clone()], toggle: mods.ctrl });
-        } else if resp.secondary_clicked() && !t.selected.contains(&e.path) {
+        } else if got.resp.secondary_clicked() && !t.selected.contains(&e.path) {
             out.push(Action::Select { paths: vec![e.path.clone()], toggle: false });
         }
         let size = size_of(e);
-        resp.on_hover_ui_at_pointer(|ui| {
+        got.resp.on_hover_ui_at_pointer(|ui| {
             ui.strong(&e.name);
             let kind = DISTRICTS[district(e.is_dir, &e.ext)];
             ui.weak(if e.is_dir && size == 0 { format!("{kind} · size not measured yet") } else { format!("{kind} · {}", fmt_size(size)) });
@@ -373,7 +418,7 @@ mod tests {
     use super::*;
 
     fn item(is_dir: bool, ext: &str, size: u64) -> Item {
-        Item { is_dir, ext: ext.into(), size }
+        Item { district: district(is_dir, ext), size }
     }
 
     #[test]

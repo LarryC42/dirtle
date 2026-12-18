@@ -61,7 +61,9 @@ Use `["--mcp", "--show"]` to watch the assistant work in a window.
 | `select_all`, `clear_selection` | Whole-list selection |
 | `set_sort` | Sorts by `name`, `modified`, `type` or `size` |
 | `set_filter` | Filters by text. Empty clears |
-| `set_view` | `list`, `icons`, `treemap` or `blocks` |
+| `set_view` | `list`, `icons`, `treemap`, `blocks`, `types` or `cone` |
+| `types_scan` | Space used by each file extension in the current folder and below |
+| `types_files` | The files with one extension, largest first, with full paths |
 | `set_visibility` | Shows or hides hidden items |
 | `analyze_sizes` | Measures the subfolders of the current folder |
 | `treemap_drill`, `treemap_up`, `treemap_reset` | Treemap navigation |

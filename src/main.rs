@@ -20,6 +20,7 @@
 
 mod about;
 mod blocks;
+mod cone;
 mod dnd;
 mod explorer;
 mod help;
@@ -31,6 +32,7 @@ mod scan;
 mod shell;
 mod theme;
 mod thumbs;
+mod types;
 mod ui;
 
 use explorer::Explorer;

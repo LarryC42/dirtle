@@ -112,13 +112,17 @@ pub enum Action {
     SetFilter(String),
     SetVisibility(Visibility),
     SetView(ViewMode),
-    /// Next view in the order list -> icons -> treemap -> blocks -> list (F4).
+    /// Next view in the order list -> icons -> treemap -> blocks -> types -> cone -> list (F4).
     CycleView,
     /// Measure the subfolders of the current folder.
     Analyze,
     DrillDown(PathBuf),
     TmUp,
     TmReset,
+    /// By-type view: list the files with this extension (lower case, no dot), or none.
+    TypesPick(Option<String>),
+    /// By-type view: scan the folder again.
+    TypesRescan,
     Cut(Vec<PathBuf>),
     Copy(Vec<PathBuf>),
     Paste,
@@ -687,6 +691,10 @@ pub enum ViewMode {
     Treemap,
     /// A city of blocks, each as tall as the item is big.
     Blocks,
+    /// Every file under the folder, grouped by extension.
+    Types,
+    /// A turning 3D tree of the folder, two levels deep.
+    Cone,
 }
 
 impl ViewMode {
@@ -696,6 +704,8 @@ impl ViewMode {
             "icons" => Some(Self::Icons),
             "treemap" => Some(Self::Treemap),
             "blocks" => Some(Self::Blocks),
+            "types" => Some(Self::Types),
+            "cone" => Some(Self::Cone),
             _ => None,
         }
     }
@@ -705,6 +715,8 @@ impl ViewMode {
             Self::Icons => "icons",
             Self::Treemap => "treemap",
             Self::Blocks => "blocks",
+            Self::Types => "types",
+            Self::Cone => "cone",
         }
     }
     pub fn next(&self) -> Self {
@@ -712,7 +724,9 @@ impl ViewMode {
             Self::List => Self::Icons,
             Self::Icons => Self::Treemap,
             Self::Treemap => Self::Blocks,
-            Self::Blocks => Self::List,
+            Self::Blocks => Self::Types,
+            Self::Types => Self::Cone,
+            Self::Cone => Self::List,
         }
     }
 }
@@ -727,6 +741,10 @@ pub struct Explorer {
     /// Drill-down root for the treemap; `None` shows the active tab's folder.
     pub tm_root: Option<PathBuf>,
     pub tm_entries: Vec<Entry>,
+    /// The by-type view's scan of the active tab's folder.
+    pub types: crate::types::Types,
+    /// The cone tree view's reading of the active tab's folder.
+    pub cone: crate::cone::Cone,
     tm_rx: Option<Receiver<Result<Vec<Entry>, String>>>,
     /// The folder-size run in progress, if any.
     batch: Option<Arc<Batch>>,
@@ -749,6 +767,8 @@ impl Explorer {
             view: ViewMode::List,
             tm_root: None,
             tm_entries: Vec::new(),
+            types: Default::default(),
+            cone: Default::default(),
             tm_rx: None,
             batch: None,
         };
@@ -769,6 +789,7 @@ impl Explorer {
     }
 
     fn refresh_active(&mut self) {
+        self.cone.stale();
         self.active_mut().request_load(true);
     }
 
@@ -817,7 +838,7 @@ impl Explorer {
 
     /// True while a folder listing (tab or drill-down) is still loading.
     pub fn loads_busy(&self) -> bool {
-        self.tabs.iter().any(|t| t.loading) || self.tm_rx.is_some()
+        self.tabs.iter().any(|t| t.loading) || self.tm_rx.is_some() || self.types.scanning || self.cone.loading
     }
 
     /// Starts sizing the given folders, cancelling any run still in progress.
@@ -881,6 +902,17 @@ impl Explorer {
             // Size the folders of the folder just shown, so sizes fill in on their own.
             let children = self.child_dirs();
             self.measure(children);
+        }
+        self.cone.poll();
+        if self.view == ViewMode::Cone && (self.cone.root != *self.active_tab().cur() || self.cone.hidden != self.vis.hidden) {
+            let root = self.active_tab().cur().clone();
+            self.cone.start(root, self.vis.hidden);
+        }
+        // The by-type view follows the active tab's folder.
+        self.types.poll();
+        if self.view == ViewMode::Types && self.types.root != *self.active_tab().cur() {
+            let root = self.active_tab().cur().clone();
+            self.types.start(root);
         }
         match self.tm_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(Ok(entries))) => {
@@ -1129,6 +1161,19 @@ impl Explorer {
                 }
             }
             Action::TmReset => self.reset_treemap(),
+            Action::TypesPick(ext) => {
+                let ext = ext.map(|e| e.trim_start_matches('.').to_lowercase());
+                if let Some(e) = &ext
+                    && !self.types.groups.iter().any(|g| &g.ext == e)
+                {
+                    return Err(format!("no files with extension '{e}' were found"));
+                }
+                self.types.pick = ext;
+            }
+            Action::TypesRescan => {
+                let root = self.active_tab().cur().clone();
+                self.types.start(root);
+            }
             Action::Cut(paths) => return self.set_clipboard(true, paths),
             Action::Copy(paths) => return self.set_clipboard(false, paths),
             Action::Paste => return self.paste(),
@@ -1282,6 +1327,7 @@ impl Explorer {
             }
         }
         self.active_mut().selected.clear();
+        self.types.forget(&paths);
         self.refresh_active();
         join_errors(errors)
     }

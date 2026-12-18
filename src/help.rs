@@ -67,6 +67,7 @@ macro_rules! pictures {
 pub const PICTURES: &[(&str, &[u8])] = pictures![
     "about.png",
     "blocks.png",
+    "cone.png",
     "drives.png",
     "filter.png",
     "help.png",
@@ -77,6 +78,7 @@ pub const PICTURES: &[(&str, &[u8])] = pictures![
     "quick-navs.png",
     "sizes.png",
     "tabs.png",
+    "types.png",
     "titlebar-1.png",
     "titlebar-2.png",
     "treemap.png",

@@ -129,6 +129,12 @@ pub struct Gui {
     /// Columns in the large-icon grid as last drawn (Up/Down step by this much there).
     icon_cols: usize,
     blocks: crate::blocks::State,
+    /// The by-type view: its city, and the files chosen in its list.
+    types_city: crate::blocks::State,
+    cone: crate::cone::State,
+    types_was_scanning: bool,
+    type_sel: std::collections::BTreeSet<PathBuf>,
+    type_anchor: Option<usize>,
 }
 
 /// Opens the window. `ex` may also be driven by the MCP server on another thread.
@@ -202,6 +208,11 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 thumbs: Thumbs::new(cc.egui_ctx.clone()),
                 icon_cols: 1,
                 blocks: Default::default(),
+                types_city: Default::default(),
+                cone: Default::default(),
+                types_was_scanning: false,
+                type_sel: Default::default(),
+                type_anchor: None,
             }))
         }),
     )
@@ -1225,6 +1236,143 @@ fn keys(
 }
 
 impl Gui {
+    /// The by-type view: a city with one tower per extension, and under it the files of the
+    /// extension picked, which can be chosen and deleted.
+    fn types_view(&mut self, ui: &mut egui::Ui, ex: &Explorer, out: &mut Vec<Action>) {
+        use crate::blocks::{self, Tile};
+        let ty = &ex.types;
+        let files: usize = ty.groups.iter().map(|g| g.files.len()).sum();
+        let bytes: u64 = ty.groups.iter().map(|g| g.bytes).sum();
+        ui.horizontal(|ui| {
+            ui.strong(format!("By type: {}", ty.root.as_deref().map(short_name).unwrap_or_default()));
+            if ty.scanning {
+                ui.spinner();
+                ui.weak(format!("Looking through every folder below… {} files so far", ty.seen()));
+            } else {
+                if icon_button(ui, Icon::Refresh, "Scan this folder again", "", true, false).clicked() {
+                    out.push(Action::TypesRescan);
+                }
+                let note = format!("{} types · {files} files · {}. Click a tower to list its files.", ty.groups.len(), fmt_size(bytes));
+                ui.add(egui::Label::new(RichText::new(note).weak()).truncate());
+            }
+        });
+        // A finished scan is a new city: let it rise.
+        self.types_city.enter(&ty.root);
+        if self.types_was_scanning && !ty.scanning {
+            self.types_city.rebuild();
+        }
+        self.types_was_scanning = ty.scanning;
+
+        let picked = ty.picked();
+        // Chosen files that are gone (deleted, or another type picked) are no longer chosen.
+        if let Some(g) = picked {
+            if !self.type_sel.is_empty() && !g.files.iter().any(|f| self.type_sel.contains(&f.path)) {
+                self.type_sel.clear();
+            }
+        } else {
+            self.type_sel.clear();
+            self.type_anchor = None;
+        }
+
+        let tiles: Vec<Tile> = ty
+            .groups
+            .iter()
+            .map(|g| Tile { name: g.label(), district: blocks::district(false, &g.ext), size: g.bytes, selected: ty.pick.as_ref() == Some(&g.ext), focused: false })
+            .collect();
+        let full = ui.available_size();
+        let city_h = if picked.is_some() { (full.y * 0.44).max(170.0) } else { full.y };
+        let empty = if ty.scanning { "Scanning…" } else { "No files in this folder or below it." };
+        let got = ui.allocate_ui(egui::vec2(full.x, city_h), |ui| blocks::city(ui, &tiles, &mut self.types_city, empty)).inner;
+        if let Some(i) = got.hovered {
+            let g = &ty.groups[i];
+            if got.resp.clicked() {
+                let again = ty.pick.as_ref() == Some(&g.ext);
+                out.push(Action::TypesPick(if again { None } else { Some(g.ext.clone()) }));
+                self.type_sel.clear();
+                self.type_anchor = None;
+            }
+            got.resp.on_hover_ui_at_pointer(|ui| {
+                ui.strong(g.label());
+                ui.weak(format!("{} · {} files · {}", blocks::DISTRICTS[blocks::district(false, &g.ext)], g.files.len(), fmt_size(g.bytes)));
+                ui.weak("Click to list the files");
+            });
+        }
+
+        let Some(g) = picked else { return };
+        ui.add_space(4.0);
+        let chosen_bytes: u64 = g.files.iter().filter(|f| self.type_sel.contains(&f.path)).map(|f| f.size).sum();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(g.label()).size(16.0).strong().color(theme::TEXT_STRONG));
+            ui.weak(format!("{} files · {}", g.files.len(), fmt_size(g.bytes)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, Icon::Close, "Close this list", "", true, false).clicked() {
+                    out.push(Action::TypesPick(None));
+                }
+                let any = !self.type_sel.is_empty();
+                if icon_button(ui, Icon::Trash, "Delete the chosen files (moves them to the Recycle Bin)", "Ctrl+Delete", any, false).clicked() {
+                    out.push(Action::Delete(Vec::new()));
+                }
+                if any {
+                    ui.label(format!("{} chosen · {}", self.type_sel.len(), fmt_size(chosen_bytes)));
+                    if ui.button("Choose none").clicked() {
+                        self.type_sel.clear();
+                    }
+                }
+                if self.type_sel.len() < g.files.len() && ui.button("Choose all").on_hover_text("Shortcut: Ctrl+A").clicked() {
+                    self.type_sel = g.files.iter().map(|f| f.path.clone()).collect();
+                }
+            });
+        });
+        let mods = ui.input(|i| i.modifiers);
+        TableBuilder::new(ui)
+            .id_salt("dirtle type files")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(Column::remainder().at_least(200.0).clip(true))
+            .column(Column::initial(90.0).at_least(60.0))
+            .max_scroll_height(f32::INFINITY)
+            .auto_shrink([false, false])
+            .header(22.0, |mut h| {
+                h.col(|ui| {
+                    ui.strong("Full path");
+                });
+                h.col(|ui| {
+                    ui.strong("Size");
+                });
+            })
+            .body(|body| {
+                body.rows(ROW_H, g.files.len(), |mut row| {
+                    let i = row.index();
+                    let f = &g.files[i];
+                    row.set_selected(self.type_sel.contains(&f.path));
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(f.path.display().to_string()).truncate().selectable(false));
+                    });
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(fmt_size(f.size)).selectable(false));
+                    });
+                    let resp = row.response().on_hover_text(f.path.display().to_string());
+                    if resp.double_clicked() {
+                        out.push(Action::OpenExternal(f.path.clone()));
+                    } else if resp.clicked() {
+                        if mods.shift && let Some(a) = self.type_anchor {
+                            for other in &g.files[a.min(i)..=a.max(i)] {
+                                self.type_sel.insert(other.path.clone());
+                            }
+                        } else if mods.ctrl {
+                            if !self.type_sel.remove(&f.path) {
+                                self.type_sel.insert(f.path.clone());
+                            }
+                            self.type_anchor = Some(i);
+                        } else {
+                            self.type_sel = std::iter::once(f.path.clone()).collect();
+                            self.type_anchor = Some(i);
+                        }
+                    }
+                });
+            });
+    }
+
     /// Everything a drag needs once the frame is drawn and the drop zones are known: showing
     /// where it would land, opening what it is held over, and carrying out a drop.
     fn drags_and_drops(&mut self, ctx: &egui::Context, ex: &Explorer, out: &mut Vec<Action>) {
@@ -1716,12 +1864,14 @@ impl eframe::App for Gui {
                     menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                // F4 cycles list -> large icons -> treemap -> blocks; each button also switches directly.
+                // F4 cycles list -> large icons -> treemap -> blocks -> by type; each button also switches directly.
                 for (icon, tip, mode) in [
                     (Icon::List, "List view", ViewMode::List),
                     (Icon::Grid, "Large icons view", ViewMode::Icons),
                     (Icon::Treemap, "Treemap view", ViewMode::Treemap),
                     (Icon::Blocks, "Blocks view: a city where bigger items stand taller", ViewMode::Blocks),
+                    (Icon::Types, "By type view: space used by each file extension, in this folder and below", ViewMode::Types),
+                    (Icon::Cone, "Cone tree view: the folder and the folders inside it as a turning 3D tree", ViewMode::Cone),
                 ] {
                     if icon_button(ui, icon, tip, "F4 cycles views", true, ex.view == mode).clicked() {
                         menu.push(Action::SetView(mode));
@@ -1965,6 +2115,19 @@ impl eframe::App for Gui {
                 draw_treemap(ui, ex, &mut menu);
                 return;
             }
+            if ex.view == ViewMode::Cone {
+                ui.horizontal(|ui| {
+                    ui.strong("Cone tree");
+                    ui.add(egui::Label::new(RichText::new("Click a card to bring it to the front. Drag up or down to turn the tree. Scroll to zoom.").weak()).truncate());
+                });
+                let sizes = ex.sizes.lock().unwrap();
+                crate::cone::show(ui, ex.cone.tree.as_ref(), ex.cone.loading, &sizes, &mut self.cone, &mut menu);
+                return;
+            }
+            if ex.view == ViewMode::Types {
+                self.types_view(ui, ex, &mut menu);
+                return;
+            }
             if ex.view == ViewMode::Blocks {
                 ui.horizontal(|ui| {
                     ui.strong(format!("Blocks: {}", t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
@@ -2163,6 +2326,29 @@ impl eframe::App for Gui {
             actions.push(a);
         }
         actions.extend(menu);
+        if guard.view == ViewMode::Types {
+            // In the by-type view, Delete means the files chosen in its list, never the hidden folder selection.
+            let chosen: Vec<PathBuf> = self.type_sel.iter().cloned().collect();
+            actions.retain_mut(|a| match a {
+                Action::Delete(paths) => {
+                    *paths = chosen.clone();
+                    !paths.is_empty()
+                }
+                Action::Cut(_) | Action::Rename { .. } => false,
+                Action::SelectAll => {
+                    if let Some(g) = guard.types.picked() {
+                        self.type_sel = g.files.iter().map(|f| f.path.clone()).collect();
+                    }
+                    false
+                }
+                _ => true,
+            });
+            if actions.iter().any(|a| matches!(a, Action::Delete(_))) {
+                self.toast = Some((format!("Moved {} to the Recycle Bin", count_label(&chosen)), false, Instant::now()));
+                self.type_sel.clear();
+                self.type_anchor = None;
+            }
+        }
         for a in actions {
             // Copied and cut files also go to the Windows clipboard, as their paths. That text
             // is how a later Ctrl+V knows the clipboard still holds files.
