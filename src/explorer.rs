@@ -286,6 +286,7 @@ impl Tab {
         self.anchor = None;
         self.filter.clear();
         self.error = None;
+        self.pending_select = None;
     }
 
     /// Starts reading the current folder. `replace` keeps the old rows until the new
@@ -411,6 +412,37 @@ pub fn entry_size(e: &Entry, sizes: &HashMap<PathBuf, u64>) -> u64 {
     } else {
         e.size
     }
+}
+
+/// Capacity of a volume, in bytes.
+#[derive(Clone, Copy)]
+pub struct DriveSpace {
+    pub total: u64,
+    /// Bytes free for this user.
+    pub free: u64,
+}
+
+/// Total and free space of the volume at `root`, or None if the system does not report it.
+#[cfg(windows)]
+pub fn drive_space(root: &Path) -> Option<DriveSpace> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+    // SAFETY: the string is NUL-terminated and the out-pointers are valid for the call.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    (ok != 0).then_some(DriveSpace { total, free })
+}
+
+#[cfg(not(windows))]
+pub fn drive_space(_root: &Path) -> Option<DriveSpace> {
+    None
 }
 
 pub fn list_drives() -> Vec<Entry> {
@@ -786,10 +818,14 @@ impl Explorer {
             for i in rebuild {
                 let t = &mut self.tabs[i];
                 t.rebuild_view(&sizes, self.vis);
-                if let Some(p) = t.pending_select.take() {
-                    t.focus = t.view.iter().position(|&ei| t.entries[ei].path == p);
-                    t.anchor = t.focus;
+                // Wait until the wanted entry has streamed in; the listing may still be arriving.
+                if let Some(p) = t.pending_select.clone()
+                    && let Some(pos) = t.view.iter().position(|&ei| t.entries[ei].path == p)
+                {
+                    t.focus = Some(pos);
+                    t.anchor = Some(pos);
                     t.selected = BTreeSet::from([p]);
+                    t.pending_select = None;
                 }
                 let present: HashSet<&PathBuf> = t.entries.iter().map(|e| &e.path).collect();
                 let kept: BTreeSet<PathBuf> = t.selected.iter().filter(|p| present.contains(p)).cloned().collect();
@@ -878,15 +914,17 @@ impl Explorer {
                 }
             }
             Action::Up => {
-                let target = match self.active_tab().cur().clone() {
-                    None => return Ok(()),
-                    Some(p) => match p.parent() {
-                        Some(par) if !par.as_os_str().is_empty() => Some(par.to_path_buf()),
-                        // Drive root: up means the drive list.
-                        _ => None,
-                    },
+                let left = self.active_tab().cur().clone();
+                let Some(from) = left.clone() else { return Ok(()) };
+                let target = match from.parent() {
+                    Some(par) if !par.as_os_str().is_empty() => Some(par.to_path_buf()),
+                    // Drive root: up means the drive list.
+                    _ => None,
                 };
-                return self.apply(Action::Navigate(target));
+                self.apply(Action::Navigate(target))?;
+                // The folder we came from is selected once the parent has loaded.
+                self.active_mut().pending_select = Some(from);
+                return Ok(());
             }
             Action::Refresh => self.refresh_active(),
             Action::NewTab => {

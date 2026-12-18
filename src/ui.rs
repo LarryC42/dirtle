@@ -26,6 +26,8 @@ pub struct Gui {
     filter_edit: String,
     /// Set by keyboard moves so the table scrolls the focused row into view.
     scroll_to_focus: bool,
+    /// Folder and focused row as last drawn; a change scrolls the focused row into view.
+    last_focus: Option<(Option<PathBuf>, Option<usize>)>,
     toast: Option<(String, bool, Instant)>,
     /// The large preview pane beside the list.
     preview: bool,
@@ -62,6 +64,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 prompt: Prompt::None,
                 filter_edit: String::new(),
                 scroll_to_focus: false,
+                last_focus: None,
                 toast: None,
                 preview: true,
                 navs: NavStore::load(),
@@ -554,6 +557,87 @@ fn full_uv() -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
 }
 
+/// Colour of a drive's usage bar: green when mostly empty, red when nearly full.
+fn usage_color(used: f32) -> egui::Color32 {
+    if used < 0.5 {
+        egui::Color32::from_rgb(70, 170, 90)
+    } else if used < 0.75 {
+        egui::Color32::from_rgb(60, 130, 220)
+    } else if used < 0.9 {
+        egui::Color32::from_rgb(230, 190, 50)
+    } else {
+        egui::Color32::from_rgb(220, 60, 60)
+    }
+}
+
+/// This PC: one card per drive, with a bar for how full it is and its size and free space.
+fn draw_drives(ui: &mut egui::Ui, t: &explorer::Tab, out: &mut Vec<Action>, mods: Modifiers) {
+    if t.view.is_empty() {
+        ui.label("No drives found.");
+        return;
+    }
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for (vi, &ei) in t.view.iter().enumerate() {
+            let e = &t.entries[ei];
+            let space = explorer::drive_space(&e.path);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::click());
+            if ui.is_rect_visible(rect) {
+                let (sel_bg, hover_bg, text, track) = {
+                    let v = ui.visuals();
+                    (v.selection.bg_fill, v.widgets.hovered.weak_bg_fill, v.text_color(), v.extreme_bg_color)
+                };
+                let selected = t.selected.contains(&e.path);
+                let p = ui.painter();
+                if selected {
+                    p.rect_filled(rect, 6.0, sel_bg);
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 6.0, hover_bg);
+                }
+                p.text(
+                    rect.left_top() + egui::vec2(12.0, 8.0),
+                    Align2::LEFT_TOP,
+                    &e.name,
+                    egui::FontId::proportional(15.0),
+                    text,
+                );
+                let bar = egui::Rect::from_min_size(
+                    rect.left_top() + egui::vec2(12.0, 34.0),
+                    egui::vec2(rect.width() - 24.0, 14.0),
+                );
+                p.rect_filled(bar, 3.0, track);
+                match space {
+                    Some(s) if s.total > 0 => {
+                        let used = 1.0 - s.free as f32 / s.total as f32;
+                        let fill = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * used, bar.height()));
+                        p.rect_filled(fill, 3.0, usage_color(used));
+                        p.text(
+                            rect.right_top() + egui::vec2(-12.0, 8.0),
+                            Align2::RIGHT_TOP,
+                            format!("{} free of {}", fmt_size(s.free), fmt_size(s.total)),
+                            egui::FontId::proportional(13.0),
+                            text,
+                        );
+                    }
+                    _ => {
+                        p.text(
+                            rect.right_top() + egui::vec2(-12.0, 8.0),
+                            Align2::RIGHT_TOP,
+                            "Not ready",
+                            egui::FontId::proportional(13.0),
+                            text,
+                        );
+                    }
+                }
+            }
+            if resp.double_clicked() {
+                out.push(Action::Open(e.path.clone()));
+            } else if resp.clicked() {
+                out.push(Action::SelectRow { index: vi, ctrl: mods.ctrl, shift: mods.shift });
+            }
+        }
+    });
+}
+
 const TILE_W: f32 = 120.0;
 const TILE_H: f32 = 124.0;
 const TILE_THUMB: f32 = 96.0;
@@ -572,6 +656,18 @@ fn icons_view(
     let n = t.view.len();
     let rows = n.div_ceil(cols);
     let focus = t.focus;
+    if scroll
+        && let Some(fi) = focus
+    {
+        // Scroll target for the focused tile's row; the area below moves just enough to show it.
+        let origin = ui.cursor().min;
+        let row = (fi / cols) as f32;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(origin.x, origin.y + row * TILE_H),
+            egui::vec2(TILE_W, TILE_H),
+        );
+        ui.scroll_to_rect(rect, None);
+    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, TILE_H, rows, |ui, range| {
         for r in range {
             ui.horizontal(|ui| {
@@ -628,9 +724,6 @@ fn icons_view(
                             egui::FontId::proportional(12.0),
                             text,
                         );
-                    }
-                    if scroll && focus == Some(vi) {
-                        resp.scroll_to_me(None);
                     }
                     if resp.double_clicked() {
                         out.push(Action::Open(e.path.clone()));
@@ -1256,6 +1349,16 @@ impl eframe::App for Gui {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
                 return;
             }
+            // Moving the focus (keys, clicks, navigation) keeps the focused row on screen.
+            let here = (t.cur().clone(), t.focus);
+            if self.last_focus.as_ref() != Some(&here) {
+                self.last_focus = Some(here);
+                self.scroll_to_focus = true;
+            }
+            if t.cur().is_none() {
+                draw_drives(ui, t, &mut menu, ui.input(|i| i.modifiers));
+                return;
+            }
             if ex.view == ViewMode::Treemap {
                 ui.horizontal(|ui| {
                     match &ex.tm_root {
@@ -1301,7 +1404,8 @@ impl eframe::App for Gui {
             if std::mem::take(&mut self.scroll_to_focus)
                 && let Some(fi) = t.focus
             {
-                builder = builder.scroll_to_row(fi, Some(egui::Align::Center));
+                // Minimal scroll: the list moves only as far as needed to show the row.
+                builder = builder.scroll_to_row(fi, None);
             }
 
             builder
