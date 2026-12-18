@@ -264,9 +264,10 @@ pub fn sunburst(ui: &mut egui::Ui, segs: &[Seg], picked: Option<usize>, st: &mut
     // The cut face is seen at a slant; the bowl under it hangs down by what the slant leaves.
     const TILT: f32 = 0.56;
     let drop = (1.0 - TILT * TILT).sqrt();
-    let radius = (rect.width() * 0.47).min((rect.height() - 26.0) / (TILT + drop + 0.10)).max(40.0);
+    // The bowl's lowest point, at the front, is a whole radius below the centre.
+    let radius = (rect.width() * 0.47).min((rect.height() - 26.0) / (TILT + 1.0 + 0.10)).max(40.0);
     let tall = radius * 0.075;
-    let top = rect.center().y - (TILT + drop + 0.10) * radius * 0.5;
+    let top = rect.center().y - (TILT + 1.0 + 0.10) * radius * 0.5;
     let centre = egui::pos2(rect.center().x, top + radius * (TILT + 0.10));
     // A point on the cut face, raised by `z`.
     let p = |a: f32, r: f32, z: f32| centre + egui::vec2(r * radius * a.cos(), r * radius * a.sin() * TILT - z);

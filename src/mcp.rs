@@ -396,7 +396,7 @@ fn tool_defs() -> Vec<Value> {
         tool("treemap_drill", "Drill the treemap into a folder.", json!({"path": s("folder path")}), &["path"]),
         tool("treemap_up", "Treemap: go up one level.", json!({}), &[]),
         tool("treemap_reset", "Treemap: return to the tab's folder.", json!({}), &[]),
-        tool("toggle_types", "Space by type on or off, as F6 does. Off returns to the view it was opened from.", json!({}), &[]),
+        tool("toggle_types", "Files by type on or off, as F6 does. Off returns to the view it was opened from.", json!({}), &[]),
         tool("types_scan", "Sizes by file extension for the current folder and everything under it, from the saved index of its drive (built on first use). Switches to the types view.", json!({"refresh": json!({"type": "boolean", "description": "scan the whole drive again first (slow)"})}), &[]),
         tool("types_files", "After types_scan: the files with one extension, largest first, with full paths. Use delete to remove them.", json!({"ext": s("extension, such as png; empty for files with none"), "limit": json!({"type": "integer", "description": "most files to return (default 200)"})}), &["ext"]),
     ]

@@ -24,6 +24,8 @@ pub enum Icon {
     Treemap,
     Blocks,
     Types,
+    BySize,
+    ByDate,
     Cone,
     Preview,
     Sidebar,
@@ -343,6 +345,19 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32, vivid: bo
                 a.rrect(x, top, x + 4.4, 14.2, 1.2, colours);
                 a.dot(x + 2.2, 16.8, 1.1, colours.1);
             }
+        }
+        Icon::BySize => {
+            // Blocks in order, biggest first.
+            for (x, top, colours) in [(2.0, 3.0, AMBER), (7.6, 7.4, VIOLET), (13.2, 11.0, TEAL)] {
+                a.rrect(x, top, x + 4.6, 15.4, 1.2, colours);
+            }
+            a.path(&[(2.0, 17.6), (17.8, 17.6)], 1.2, LINE_TEAL);
+        }
+        Icon::ByDate => {
+            // A clock face.
+            a.dot(10.0, 10.0, 7.8, rgb(34, 70, 92));
+            a.ring(10.0, 10.0, 7.8, 1.6, LINE_TEAL);
+            a.stroke(&[(10.0, 5.2), (10.0, 10.0), (13.6, 12.2)], 1.8, rgb(244, 176, 66));
         }
         Icon::Cone => {
             // A cone seen from the side: a point at the top, a ring of cards round the rim.

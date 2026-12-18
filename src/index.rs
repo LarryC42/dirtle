@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 8] = b"DIRTLEIX";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// A file that has been deleted since the index was built.
 const GONE: u32 = u32::MAX;
 
@@ -29,6 +29,8 @@ pub struct Index {
     file_size: Vec<u64>,
     /// When each file was last changed, in seconds since 1970; 0 when not known.
     file_time: Vec<u64>,
+    /// When each file was created, likewise.
+    file_made: Vec<u64>,
     names: String,
 }
 
@@ -76,8 +78,9 @@ impl Index {
         inside
     }
 
-    /// Every file in `folder` and below it: its full path, size, and when it was last changed.
-    pub fn under(&self, folder: &Path) -> Vec<(PathBuf, u64, u64)> {
+    /// Every file in `folder` and below it: its full path, size, when it was last changed and
+    /// when it was created.
+    pub fn under(&self, folder: &Path) -> Vec<(PathBuf, u64, u64, u64)> {
         let Some(top) = self.find_dir(folder) else { return Vec::new() };
         let inside = self.inside(top);
         // Each folder's path is its parent's plus its name, so they are built in order.
@@ -93,7 +96,7 @@ impl Index {
             if dir != GONE && inside[dir as usize]
                 && let Some(base) = &paths[dir as usize]
             {
-                out.push((base.join(self.name(self.file_name[k])), self.file_size[k], self.file_time[k]));
+                out.push((base.join(self.name(self.file_name[k])), self.file_size[k], self.file_time[k], self.file_made[k]));
             }
         }
         out
@@ -145,6 +148,7 @@ impl Index {
             w.write_all(&self.file_name[k].1.to_le_bytes())?;
             w.write_all(&self.file_size[k].to_le_bytes())?;
             w.write_all(&self.file_time[k].to_le_bytes())?;
+            w.write_all(&self.file_made[k].to_le_bytes())?;
         }
         w.write_all(self.names.as_bytes())?;
         w.flush()?;
@@ -183,7 +187,7 @@ impl Index {
             ix.dir_name.push(name);
         }
         for _ in 0..files {
-            let rec = take(26)?;
+            let rec = take(34)?;
             let dir = u32::from_le_bytes(rec[0..4].try_into().ok()?);
             let name = (u32::from_le_bytes(rec[4..8].try_into().ok()?), u16::from_le_bytes(rec[8..10].try_into().ok()?));
             if (dir != GONE && dir as usize >= dirs) || !span_ok(name.0, name.1) {
@@ -193,6 +197,7 @@ impl Index {
             ix.file_name.push(name);
             ix.file_size.push(u64::from_le_bytes(rec[10..18].try_into().ok()?));
             ix.file_time.push(u64::from_le_bytes(rec[18..26].try_into().ok()?));
+            ix.file_made.push(u64::from_le_bytes(rec[26..34].try_into().ok()?));
         }
         ix.names = String::from_utf8(take(names_len)?.to_vec()).ok()?;
         // Every name must start and end on a character, or reading one would panic.
@@ -241,11 +246,11 @@ pub fn build(root: &Path, progress: &Progress) -> Index {
                         }
                     };
                     let mut dirs: Vec<String> = Vec::new();
-                    let mut files: Vec<(String, u64, u64)> = Vec::new();
+                    let mut files: Vec<(String, u64, u64, u64)> = Vec::new();
                     let _ = read_dir_fast(&dir, &mut |e| {
                         if !e.is_dir {
-                            let when = e.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                            files.push((e.name, e.size, when));
+                            let secs = |t: Option<std::time::SystemTime>| t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                            files.push((e.name, e.size, secs(e.modified), secs(e.created)));
                         } else if !e.is_reparse {
                             // Junctions and links are not followed: their contents live elsewhere.
                             dirs.push(e.name);
@@ -255,12 +260,13 @@ pub fn build(root: &Path, progress: &Progress) -> Index {
                     progress.files.fetch_add(files.len(), Ordering::Relaxed);
                     progress.bytes.fetch_add(files.iter().map(|f| f.1).sum(), Ordering::Relaxed);
                     let mut w = work.lock().unwrap();
-                    for (name, size, when) in &files {
+                    for (name, size, when, made) in &files {
                         let span = w.index.intern(name);
                         w.index.file_dir.push(id);
                         w.index.file_name.push(span);
                         w.index.file_size.push(*size);
                         w.index.file_time.push(*when);
+                        w.index.file_made.push(*made);
                     }
                     for name in &dirs {
                         let child = w.index.dir_parent.len() as u32;
@@ -413,8 +419,8 @@ mod tests {
         dir
     }
 
-    fn names(files: Vec<(PathBuf, u64, u64)>, base: &Path) -> Vec<(String, u64)> {
-        assert!(files.iter().all(|f| f.2 > 1_600_000_000), "every file has its date");
+    fn names(files: Vec<(PathBuf, u64, u64, u64)>, base: &Path) -> Vec<(String, u64)> {
+        assert!(files.iter().all(|f| f.2 > 1_600_000_000 && f.3 > 1_600_000_000), "every file has its dates");
         let mut files: Vec<(PathBuf, u64)> = files.into_iter().map(|f| (f.0, f.1)).collect();
         files.sort();
         files.into_iter().map(|(p, s)| (p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), s)).collect()

@@ -23,6 +23,7 @@ pub struct RawEntry {
     pub hidden: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
 }
 
 /// Calls `emit` for each entry of `dir` (except "." and ".."). Stops early if `emit` returns false.
@@ -79,6 +80,8 @@ pub fn read_dir_fast(dir: &Path, emit: &mut dyn FnMut(RawEntry) -> bool) -> std:
             let ft = ((data.ftLastWriteTime.dwHighDateTime as u64) << 32) | data.ftLastWriteTime.dwLowDateTime as u64;
             let modified = (ft >= FILETIME_UNIX_OFFSET)
                 .then(|| UNIX_EPOCH + Duration::from_nanos((ft - FILETIME_UNIX_OFFSET) * 100));
+            let made = ((data.ftCreationTime.dwHighDateTime as u64) << 32) | data.ftCreationTime.dwLowDateTime as u64;
+            let created = (made >= FILETIME_UNIX_OFFSET).then(|| UNIX_EPOCH + Duration::from_nanos((made - FILETIME_UNIX_OFFSET) * 100));
             let entry = RawEntry {
                 name,
                 is_dir: attr & FILE_ATTRIBUTE_DIRECTORY != 0,
@@ -86,6 +89,7 @@ pub fn read_dir_fast(dir: &Path, emit: &mut dyn FnMut(RawEntry) -> bool) -> std:
                 hidden: attr & FILE_ATTRIBUTE_HIDDEN != 0,
                 size: ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64,
                 modified,
+                created,
             };
             if !emit(entry) {
                 return Ok(());
@@ -117,6 +121,7 @@ pub fn read_dir_fast(dir: &Path, emit: &mut dyn FnMut(RawEntry) -> bool) -> std:
             hidden: false,
             size: md.len(),
             modified: md.modified().ok(),
+            created: md.created().ok(),
         };
         if !emit(raw) {
             break;

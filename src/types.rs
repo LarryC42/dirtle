@@ -12,6 +12,8 @@ pub struct TypeFile {
     pub size: u64,
     /// When it was last changed, in seconds since 1970; 0 when not known.
     pub modified: u64,
+    /// When it was created, likewise.
+    pub created: u64,
 }
 
 /// All the files with one extension.
@@ -39,13 +41,13 @@ pub fn ext_of(name: &str) -> String {
 }
 
 /// Groups files by extension: biggest group first, and biggest file first within each.
-pub fn group(files: impl IntoIterator<Item = (PathBuf, u64, u64)>) -> Vec<TypeGroup> {
+pub fn group(files: impl IntoIterator<Item = (PathBuf, u64, u64, u64)>) -> Vec<TypeGroup> {
     let mut map: HashMap<String, TypeGroup> = HashMap::new();
-    for (path, size, modified) in files {
+    for (path, size, modified, created) in files {
         let ext = ext_of(&path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
         let g = map.entry(ext.clone()).or_insert_with(|| TypeGroup { ext, bytes: 0, files: Vec::new() });
         g.bytes += size;
-        g.files.push(Arc::new(TypeFile { path, size, modified }));
+        g.files.push(Arc::new(TypeFile { path, size, modified, created }));
     }
     let mut groups: Vec<TypeGroup> = map.into_values().collect();
     for g in &mut groups {
@@ -59,19 +61,21 @@ pub fn group(files: impl IntoIterator<Item = (PathBuf, u64, u64)>) -> Vec<TypeGr
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rank {
     Biggest,
+    /// Most recently created first.
     Newest,
+    /// Created longest ago first.
     Oldest,
 }
 
 /// The first `most` files of all the groups, in `rank` order. Files with no known date are
 /// left out of the date orders.
 pub fn ranked(groups: &[TypeGroup], rank: Rank, most: usize) -> Vec<Arc<TypeFile>> {
-    let mut all: Vec<&Arc<TypeFile>> = groups.iter().flat_map(|g| g.files.iter()).filter(|f| rank == Rank::Biggest || f.modified > 0).collect();
+    let mut all: Vec<&Arc<TypeFile>> = groups.iter().flat_map(|g| g.files.iter()).filter(|f| rank == Rank::Biggest || f.created > 0).collect();
     let order = |a: &&Arc<TypeFile>, b: &&Arc<TypeFile>| {
         match rank {
             Rank::Biggest => b.size.cmp(&a.size),
-            Rank::Newest => b.modified.cmp(&a.modified),
-            Rank::Oldest => a.modified.cmp(&b.modified),
+            Rank::Newest => b.created.cmp(&a.created),
+            Rank::Oldest => a.created.cmp(&b.created),
         }
         .then_with(|| a.path.cmp(&b.path))
     };
@@ -301,7 +305,7 @@ mod tests {
         assert_eq!(names(Rank::Biggest, 99).len(), 5);
         assert_eq!(names(Rank::Newest, 99).len(), 5, "every file has a date");
         let (new, old) = (names(Rank::Newest, 99), names(Rank::Oldest, 99));
-        let when = |n: &str| t.groups.iter().flat_map(|g| g.files.iter()).find(|f| f.path.ends_with(n)).unwrap().modified;
+        let when = |n: &str| t.groups.iter().flat_map(|g| g.files.iter()).find(|f| f.path.ends_with(n)).unwrap().created;
         assert!(new.windows(2).all(|w| when(&w[0]) >= when(&w[1])) && old.windows(2).all(|w| when(&w[0]) <= when(&w[1])));
         std::fs::remove_dir_all(&dir).unwrap();
     }

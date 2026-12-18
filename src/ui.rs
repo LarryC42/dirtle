@@ -79,6 +79,14 @@ fn drag_source(resp: &egui::Response, path: &Path) {
 }
 
 /// The pictures the by-type view can draw.
+/// The three ways of looking at every file below a folder.
+#[derive(Clone, Copy, PartialEq)]
+enum Space {
+    Type,
+    Size,
+    Date,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum TypesLook {
     /// Single files on a turning ring, whatever their type.
@@ -162,7 +170,7 @@ pub struct Gui {
     /// Which picture the by-type view draws.
     types_look: TypesLook,
     types_round: crate::sunburst::State,
-    /// The extension the keyboard is on in Space by type.
+    /// The extension the keyboard is on in Files by type.
     types_cursor: Option<String>,
     /// The ring of single files: its order, the files in that order, and what they were made from.
     files_rank: crate::types::Rank,
@@ -171,6 +179,8 @@ pub struct Gui {
     ring: crate::carousel::State,
     /// Test switch: put up the delete question for the first file.
     ring_ask_test: bool,
+    /// The by-type picture last used, to come back to.
+    types_last: TypesLook,
     type_sel: std::collections::BTreeSet<PathBuf>,
     type_anchor: Option<usize>,
 }
@@ -261,6 +271,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 types_cursor: None,
                 files_rank: if start_overlay == "types:newest" { crate::types::Rank::Newest } else { crate::types::Rank::Biggest },
                 ring_ask_test: start_overlay == "types:ask",
+                types_last: TypesLook::Sunburst,
                 files: Vec::new(),
                 files_from: None,
                 ring: Default::default(),
@@ -1265,9 +1276,6 @@ fn keys(
     if f4 {
         out.push(Action::CycleView);
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) {
-        out.push(Action::ToggleTypes);
-    }
     if dialog_open {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             *prompt = Prompt::None;
@@ -1326,7 +1334,7 @@ fn keys(
     }
 
     // The pictures take the arrow keys themselves: where "right" leads depends on what is drawn.
-    // The treemap and Space by type take Enter too, to drill in.
+    // The treemap and Files by type take Enter too, to drill in.
     let enter = if matches!(ex.view, ViewMode::Blocks | ViewMode::Treemap | ViewMode::Types) {
         let (l, r, u, d) = ctx.input_mut(|i| {
             let mut key = |k: Key| i.consume_key(Modifiers::NONE, k);
@@ -1427,27 +1435,63 @@ fn keys(
 impl Gui {
     /// The by-type view: a city with one tower per extension, and under it the files of the
     /// extension picked, which can be chosen and deleted.
+    /// Which of the three whole-folder views the settings amount to.
+    fn space(&self) -> Space {
+        match (self.types_look, self.files_rank) {
+            (TypesLook::Files, crate::types::Rank::Biggest) => Space::Size,
+            (TypesLook::Files, _) => Space::Date,
+            _ => Space::Type,
+        }
+    }
+
+    /// A press of one of the three buttons or keys. `showing` is whether one of the three is on
+    /// screen now. Returns whether the view must be switched on or off: pressing the one that
+    /// is showing turns it off.
+    fn go_space(&mut self, want: Space, showing: bool) -> bool {
+        if showing && self.space() == want {
+            return true;
+        }
+        match want {
+            Space::Type => self.types_look = self.types_last,
+            Space::Size => (self.types_look, self.files_rank) = (TypesLook::Files, crate::types::Rank::Biggest),
+            Space::Date => (self.types_look, self.files_rank) = (TypesLook::Files, crate::types::Rank::Newest),
+        }
+        self.ring.restart();
+        self.types_city.rebuild();
+        self.types_round.rebuild();
+        !showing
+    }
+
     fn types_view(&mut self, ui: &mut egui::Ui, ex: &Explorer, out: &mut Vec<Action>) {
         use crate::blocks::{self, Tile};
+        if self.types_look != TypesLook::Files {
+            self.types_last = self.types_look;
+        }
+        let space = self.space();
         let ty = &ex.types;
         let files: usize = ty.groups.iter().map(|g| g.files.len()).sum();
         let bytes: u64 = ty.groups.iter().map(|g| g.bytes).sum();
         ui.horizontal(|ui| {
-            ui.strong(format!("By type: {}", ty.root.as_deref().map(short_name).unwrap_or_default()));
+            let heading = match space {
+                Space::Type => "Files by type",
+                Space::Size => "Files by size",
+                Space::Date => "Files by date",
+            };
+            ui.strong(format!("{heading}: {}", ty.root.as_deref().map(short_name).unwrap_or_default()));
             if !ty.scanning {
                 let drive = ty.root.as_ref().map(|r| ty.store.root_of(r).display().to_string()).unwrap_or_default();
                 let age = ty.built.map(|b| age_text(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(b).saturating_sub(b))).unwrap_or_default();
                 if icon_button(ui, Icon::Refresh, &format!("Scan all of {drive} again. The list of its files was made {age} and is kept between runs."), "", true, false).clicked() {
                     out.push(Action::TypesRescan);
                 }
-                // The switch between the three pictures.
+                // The switch between the three pictures by type.
+                if space == Space::Type {
                 egui::Frame::new().fill(theme::WELL).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(8).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (look, label, tip) in [
                         (TypesLook::Sunburst, "Sunburst", "A sphere cut in half: kinds in the inner ring, extensions in the outer ring, each slice as wide as its share of the space"),
                         (TypesLook::Bubbles, "Bubbles", "A sphere for each extension, gathered by kind. A bubble's area is its share of the space"),
                         (TypesLook::City, "Blocks", "A tower for each extension, however small. Heights are compressed, so every type can be seen"),
-                        (TypesLook::Files, "Files", "Single files on a turning ring, whatever their type. Left and Right turn it; Ctrl+Delete deletes the file at the front"),
                     ] {
                         let on = self.types_look == look;
                         let text = RichText::new(label).small().color(if on { theme::TEXT_STRONG } else { theme::TEXT_WEAK });
@@ -1456,10 +1500,10 @@ impl Gui {
                             self.types_look = look;
                             self.types_city.rebuild();
                             self.types_round.rebuild();
-                            self.ring.restart();
                         }
                     }
                 });
+                }
 let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("matching \u{201c}{}\u{201d} · ", ty.filter.trim()) };
                 let note = format!("{narrowed}{} types · {files} files · {} · file list from {age}", ty.groups.len(), fmt_size(bytes));
                 ui.add(egui::Label::new(RichText::new(note).weak()).truncate());
@@ -1520,9 +1564,10 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
             ui.horizontal(|ui| {
                 use crate::types::Rank;
                 // Which files come first on the ring.
+                if space == Space::Date {
                 egui::Frame::new().fill(theme::WELL).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(8).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    for (rank, label, tip) in [(Rank::Biggest, "Biggest", "The biggest file first, then smaller and smaller"), (Rank::Newest, "Newest", "The most recently changed file first, then older and older"), (Rank::Oldest, "Oldest", "The file changed longest ago first, then newer and newer")] {
+                    for (rank, label, tip) in [(Rank::Newest, "Newest", "The most recently created file first, then older and older"), (Rank::Oldest, "Oldest", "The file created longest ago first, then newer and newer")] {
                         let on = self.files_rank == rank;
                         let text = RichText::new(label).small().color(if on { theme::TEXT_STRONG } else { theme::TEXT_WEAK });
                         let button = egui::Button::new(text).fill(if on { theme::SELECT } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(6);
@@ -1532,6 +1577,7 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
                         }
                     }
                 });
+                }
                 let front = self.files.get(self.ring.at).map(|f| (f.path.clone(), f.size));
                 if icon_button(ui, Icon::Trash, "Delete the file at the front (asks first, then moves it to the Recycle Bin)", "Ctrl+Delete", front.is_some(), false).clicked()
                     && let Some((path, size)) = front
@@ -2157,6 +2203,14 @@ impl eframe::App for Gui {
         };
         self.scroll_to_focus = scroll;
         let mut menu: Vec<Action> = Vec::new();
+        // F6, F7 and F8: every file below the folder, by type, by size and by date.
+        if !overlay && matches!(self.prompt, Prompt::None) {
+            for (key, want) in [(Key::F6, Space::Type), (Key::F7, Space::Size), (Key::F8, Space::Date)] {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) && self.go_space(want, guard.view == ViewMode::Types) {
+                    menu.push(Action::ToggleTypes);
+                }
+            }
+        }
         if close_type_list {
             menu.push(Action::TypesPick(None));
         }
@@ -2232,8 +2286,15 @@ impl eframe::App for Gui {
                 }
                 ui.separator();
                 // Not a view of the folder's items, so it stands apart with its own key.
-                if icon_button(ui, Icon::Types, "Space by type: what each kind of file takes up, in this folder and everything below it", "F6", true, ex.view == ViewMode::Types).clicked() {
-                    menu.push(Action::ToggleTypes);
+                let showing = ex.view == ViewMode::Types;
+                for (icon, tip, key, want) in [
+                    (Icon::Types, "Files by type: what each kind of file takes up, in this folder and everything below it", "F6", Space::Type),
+                    (Icon::BySize, "Files by size: every file in this folder and below it, the biggest first", "F7", Space::Size),
+                    (Icon::ByDate, "Files by date: every file in this folder and below it, the most recently created first", "F8", Space::Date),
+                ] {
+                    if icon_button(ui, icon, tip, key, true, showing && self.space() == want).clicked() && self.go_space(want, showing) {
+                        menu.push(Action::ToggleTypes);
+                    }
                 }
                 ui.separator();
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {

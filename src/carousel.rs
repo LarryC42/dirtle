@@ -111,12 +111,16 @@ pub fn show(ui: &mut egui::Ui, files: &[Arc<TypeFile>], rank: Rank, st: &mut Sta
     painter.add(egui::Shape::convex_polygon(oval(1.3, 0.0), Color32::from_rgb(26, 36, 52), Stroke::new(1.5, glass(theme::ACCENT, 0.35))));
     painter.add(egui::Shape::convex_polygon(oval(0.62, 0.0), theme::WELL, Stroke::new(1.0, theme::LINE)));
 
-    // Heights compare each file with the first in size, on a scale that keeps small ones visible.
-    let most = files.iter().map(|f| f.size).max().unwrap_or(1).max(1) as f32;
     let first = (st.pos - REACH).floor().max(0.0) as usize;
     let last = ((st.pos + REACH).ceil() as usize).min(files.len() - 1);
+    // By size, every file is measured against the biggest of all. By date the sizes are in no
+    // order, so the files in sight are measured against each other.
+    let measured = if rank == Rank::Biggest { &files[..1] } else { &files[first..=last] };
+    let most = measured.iter().map(|f| f.size).max().unwrap_or(1).max(1) as f32;
     let mut seen: Vec<(usize, f32, f32)> = (first..=last).filter_map(|k| place(k as f32 - st.pos).map(|(x, near)| (k, x, near))).collect();
     seen.sort_by(|a, b| a.2.total_cmp(&b.2));
+    // Ordered by date, the date that counts is when the file was created.
+    let date = |f: &TypeFile| if rank == Rank::Biggest { f.modified } else { f.created };
     let pointer = out.resp.hover_pos();
     let mut hit: Option<usize> = None;
     for &(k, x, near) in &seen {
@@ -161,7 +165,7 @@ pub fn show(ui: &mut egui::Ui, files: &[Arc<TypeFile>], rank: Rank, st: &mut Sta
         // Above each: its place in the order, and what it is ordered by.
         let ink = glass(if front { Color32::WHITE } else { theme::TEXT }, fade);
         let above = egui::pos2(foot.x + dx / 2.0, face.top() - dy - 6.0);
-        let figure = if rank == Rank::Biggest { fmt_size(f.size) } else { when(f.modified).chars().take(10).collect() };
+        let figure = if rank == Rank::Biggest { fmt_size(f.size) } else { when(date(f)).chars().take(10).collect() };
         if front {
             // Its details go under the ring, clear of its neighbours' labels.
             painter.text(above - egui::vec2(0.0, 19.0), Align2::CENTER_BOTTOM, format!("#{}", k + 1), egui::FontId::proportional(13.0), mix(base, Color32::WHITE, 0.35));
@@ -176,7 +180,7 @@ pub fn show(ui: &mut egui::Ui, files: &[Arc<TypeFile>], rank: Rank, st: &mut Sta
     let f = &files[st.at];
     let kind = DISTRICTS[district(false, &ext_of(&name_of(f)))];
     let pill_at = egui::pos2(centre.x, centre.y + ry * 1.3 + 34.0);
-    let text = painter.layout_no_wrap(format!("#{} of {} · {} · {} · {kind}", st.at + 1, files.len(), fmt_size(f.size), when(f.modified)), egui::FontId::proportional(13.0), theme::TEXT_STRONG);
+    let text = painter.layout_no_wrap(format!("#{} of {} · {} · {} {} · {kind}", st.at + 1, files.len(), fmt_size(f.size), if rank == Rank::Biggest { "changed" } else { "created" }, when(date(f))), egui::FontId::proportional(13.0), theme::TEXT_STRONG);
     let pill = Rect::from_center_size(pill_at, text.size() + egui::vec2(26.0, 12.0));
     painter.rect_filled(pill, 9.0, theme::SELECT);
     painter.rect_stroke(pill, 9.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);

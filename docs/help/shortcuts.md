@@ -59,14 +59,16 @@ Every command in Dirtle has a key. Hover any title bar button to see its shortcu
 | Key | Does |
 |---|---|
 | **F4** | Next view: list, large icons, treemap, blocks, cone tree |
-| **F6** | Space by type, on or off |
+| **F6** | Files by type, on or off |
+| **F7** | Files by size, on or off |
+| **F8** | Files by date, on or off |
 | Arrows in Blocks and Treemap | Move the selection; **Enter** goes in |
-| **Left**, **Right** on the ring of files | Turn to the next file; **Ctrl+Delete** deletes the front file after asking |
-| **Left**, **Right** in Space by type | Move between types; **Enter** lists the files |
+| **Left**, **Right** in Files by size or date | Turn to the next file; **Ctrl+Delete** deletes the front file after asking |
+| **Left**, **Right** in Files by type | Move between types; **Enter** lists the files |
 | **Up**, **Down** in the cone tree | Turn the tree one card; **Enter** opens the card at the front |
-| **Esc** in Space by type | Close the list of files |
-| **Ctrl+A** in the Space by type list | Choose every file of that type |
-| **Ctrl+Delete** in the Space by type list | Delete the chosen files |
+| **Esc** in Files by type | Close the list of files |
+| **Ctrl+A** in the Files by type list | Choose every file of that type |
+| **Ctrl+Delete** in the Files by type list | Delete the chosen files |
 | **Ctrl+P** | Preview pane |
 | **Ctrl+B** | Quick navs panel |
 | **Ctrl+H** | Show hidden items |
