@@ -20,6 +20,7 @@
 
 mod about;
 mod blocks;
+mod carousel;
 mod cone;
 mod dnd;
 mod explorer;

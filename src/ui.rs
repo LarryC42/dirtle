@@ -25,6 +25,8 @@ enum Prompt {
     /// Ctrl+N: pick folder or file and a name.
     NewItem { is_dir: bool, name: String },
     Rename(PathBuf, String),
+    /// Asks before deleting one file from the ring of files: its path and size.
+    Remove(PathBuf, u64),
 }
 
 /// Somewhere a drag can be dropped. Each is recorded with its rectangle as it is drawn.
@@ -79,6 +81,8 @@ fn drag_source(resp: &egui::Response, path: &Path) {
 /// The pictures the by-type view can draw.
 #[derive(Clone, Copy, PartialEq)]
 enum TypesLook {
+    /// Single files on a turning ring, whatever their type.
+    Files,
     Sunburst,
     Bubbles,
     City,
@@ -160,6 +164,13 @@ pub struct Gui {
     types_round: crate::sunburst::State,
     /// The extension the keyboard is on in Space by type.
     types_cursor: Option<String>,
+    /// The ring of single files: its order, the files in that order, and what they were made from.
+    files_rank: crate::types::Rank,
+    files: Vec<std::sync::Arc<crate::types::TypeFile>>,
+    files_from: Option<(u64, crate::types::Rank)>,
+    ring: crate::carousel::State,
+    /// Test switch: put up the delete question for the first file.
+    ring_ask_test: bool,
     type_sel: std::collections::BTreeSet<PathBuf>,
     type_anchor: Option<usize>,
 }
@@ -242,11 +253,17 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 types_was_scanning: false,
                 types_look: match start_overlay.as_str() {
                     "types:city" => TypesLook::City,
+                    "types:files" | "types:newest" | "types:ask" => TypesLook::Files,
                     "types:bubbles" => TypesLook::Bubbles,
                     _ => TypesLook::Sunburst,
                 },
                 types_round: Default::default(),
                 types_cursor: None,
+                files_rank: if start_overlay == "types:newest" { crate::types::Rank::Newest } else { crate::types::Rank::Biggest },
+                ring_ask_test: start_overlay == "types:ask",
+                files: Vec::new(),
+                files_from: None,
+                ring: Default::default(),
                 type_sel: Default::default(),
                 type_anchor: None,
             }))
@@ -983,19 +1000,89 @@ fn symbol_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, primary: 
 
 /// The New and Rename dialogs. `here` is the folder the list shows, for the heading and for
 /// checking the name as it is typed.
+/// Asks whether to delete one file. Enter deletes it; Esc keeps it.
+fn draw_remove(ctx: &egui::Context, prompt: &mut Prompt) -> Option<Action> {
+    let Prompt::Remove(path, size) = prompt else { return None };
+    let mut ok = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    let mut cancel = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let frame = egui::Frame::new()
+        .fill(theme::RAISED)
+        .corner_radius(14)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(44, 60, 84)))
+        .shadow(egui::Shadow { offset: [0, 14], blur: 40, spread: 0, color: egui::Color32::from_black_alpha(170) });
+    let modal = egui::Modal::new(egui::Id::unique("dirtle remove")).frame(frame).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        egui::Frame::new().inner_margin(egui::Margin { left: 22, right: 22, top: 20, bottom: 18 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (slot, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                ui.painter().rect_filled(slot, 12.0, theme::HERO);
+                ui.painter().rect_stroke(slot, 12.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+                draw_icon(ui.painter(), slot.shrink(9.0), Icon::Trash, theme::TEXT, true);
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(1.0);
+                    ui.label(RichText::new("Delete this file?").size(19.0).color(theme::TEXT_STRONG));
+                    ui.add_space(3.0);
+                    ui.label(RichText::new("It goes to the Recycle Bin, so you can get it back.").small().color(theme::TEXT_WEAK));
+                });
+            });
+            ui.add_space(16.0);
+            ui.add(egui::Label::new(RichText::new(short_name(path)).size(15.0).color(theme::TEXT_STRONG)).truncate());
+            ui.add_space(4.0);
+            ui.label(RichText::new(fmt_size(*size)).color(theme::ACCENT_LIGHT));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(path.display().to_string()).small().monospace().color(theme::TEXT_WEAK)).wrap());
+        });
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rule, 0.0, theme::LINE);
+        egui::Frame::new().fill(theme::BG).corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }).inner_margin(egui::Margin::symmetric(22, 14)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                key_cap(ui, "Enter");
+                ui.label(RichText::new("to delete").small().color(theme::TEXT_WEAK));
+                ui.add_space(8.0);
+                key_cap(ui, "Esc");
+                ui.label(RichText::new("to keep it").small().color(theme::TEXT_WEAK));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if symbol_button(ui, Icon::Accept, "Delete the file", "Enter", true, true).clicked() {
+                        ok = true;
+                    }
+                    if symbol_button(ui, Icon::Cancel, "Keep the file", "Esc", false, true).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        });
+    });
+    cancel |= modal.should_close();
+    if !(ok || cancel) {
+        return None;
+    }
+    match std::mem::replace(prompt, Prompt::None) {
+        Prompt::Remove(path, _) if ok && !cancel => Some(Action::Delete(vec![path])),
+        _ => None,
+    }
+}
+
 fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt, here: Option<&Path>) -> Option<Action> {
+    if matches!(prompt, Prompt::Remove(..)) {
+        return draw_remove(ctx, prompt);
+    }
     let (title, accept, icon, about) = match prompt {
         Prompt::None => return None,
         Prompt::NewItem { is_dir: true, .. } => ("New folder", "Create the folder", Icon::Folder, here.map(|d| format!("in {}", d.display()))),
         Prompt::NewItem { .. } => ("New file", "Create the file", Icon::File, here.map(|d| format!("in {}", d.display()))),
         Prompt::Rename(old, _) => ("Rename", "Rename", Icon::Rename, Some(short_name(old))),
+        Prompt::Remove(..) => return None,
     };
     // What is wrong with the name as typed, if anything. Nothing is created until it is right.
     let problem = {
         let (name, old) = match prompt {
             Prompt::NewItem { name, .. } => (name.trim(), None),
             Prompt::Rename(old, name) => (name.trim(), Some(old.as_path())),
-            Prompt::None => return None,
+            Prompt::None | Prompt::Remove(..) => return None,
         };
         let folder = old.and_then(Path::parent).or(here);
         if name.is_empty() {
@@ -1057,7 +1144,7 @@ fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt, here: Option<&Path>) ->
             }
             let name = match prompt {
                 Prompt::NewItem { name, .. } | Prompt::Rename(_, name) => name,
-                Prompt::None => return,
+                Prompt::None | Prompt::Remove(..) => return,
             };
             field(ui, "NAME");
             ui.add_space(6.0);
@@ -1123,7 +1210,7 @@ fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt, here: Option<&Path>) ->
         Prompt::NewItem { is_dir: true, name } => Some(Action::NewFolder(name)),
         Prompt::NewItem { is_dir: false, name } => Some(Action::NewFile(name)),
         Prompt::Rename(path, name) => Some(Action::Rename { path, name }),
-        Prompt::None => None,
+        Prompt::None | Prompt::Remove(..) => None,
     }
 }
 
@@ -1360,6 +1447,7 @@ impl Gui {
                         (TypesLook::Sunburst, "Sunburst", "A sphere cut in half: kinds in the inner ring, extensions in the outer ring, each slice as wide as its share of the space"),
                         (TypesLook::Bubbles, "Bubbles", "A sphere for each extension, gathered by kind. A bubble's area is its share of the space"),
                         (TypesLook::City, "Blocks", "A tower for each extension, however small. Heights are compressed, so every type can be seen"),
+                        (TypesLook::Files, "Files", "Single files on a turning ring, whatever their type. Left and Right turn it; Ctrl+Delete deletes the file at the front"),
                     ] {
                         let on = self.types_look == look;
                         let text = RichText::new(label).small().color(if on { theme::TEXT_STRONG } else { theme::TEXT_WEAK });
@@ -1368,6 +1456,7 @@ impl Gui {
                             self.types_look = look;
                             self.types_city.rebuild();
                             self.types_round.rebuild();
+                            self.ring.restart();
                         }
                     }
                 });
@@ -1419,6 +1508,59 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
                 }
                 _ => blocks::spinner(ui, None, "Reading the saved list of files", ""),
             }
+            return;
+        }
+        if self.types_look == TypesLook::Files {
+            // The order is worked out again only when the files or the order change.
+            let from = (ty.version, self.files_rank);
+            if self.files_from != Some(from) {
+                self.files_from = Some(from);
+                self.files = crate::types::ranked(&ty.groups, self.files_rank, crate::carousel::MOST);
+            }
+            ui.horizontal(|ui| {
+                use crate::types::Rank;
+                // Which files come first on the ring.
+                egui::Frame::new().fill(theme::WELL).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(8).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (rank, label, tip) in [(Rank::Biggest, "Biggest", "The biggest file first, then smaller and smaller"), (Rank::Newest, "Newest", "The most recently changed file first, then older and older"), (Rank::Oldest, "Oldest", "The file changed longest ago first, then newer and newer")] {
+                        let on = self.files_rank == rank;
+                        let text = RichText::new(label).small().color(if on { theme::TEXT_STRONG } else { theme::TEXT_WEAK });
+                        let button = egui::Button::new(text).fill(if on { theme::SELECT } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(6);
+                        if ui.add(button).on_hover_text(tip).clicked() && !on {
+                            self.files_rank = rank;
+                            self.ring.restart();
+                        }
+                    }
+                });
+                let front = self.files.get(self.ring.at).map(|f| (f.path.clone(), f.size));
+                if icon_button(ui, Icon::Trash, "Delete the file at the front (asks first, then moves it to the Recycle Bin)", "Ctrl+Delete", front.is_some(), false).clicked()
+                    && let Some((path, size)) = front
+                {
+                    self.prompt = Prompt::Remove(path, size);
+                }
+                if let Some(f) = self.files.get(self.ring.at) {
+                    ui.add(egui::Label::new(RichText::new(format!("Left and Right turn the ring · {}", short_name(&f.path))).weak()).truncate());
+                }
+            });
+            if std::mem::take(&mut self.ring_ask_test) && let Some(f) = self.files.first() {
+                self.prompt = Prompt::Remove(f.path.clone(), f.size);
+            }
+            let keys = blocks::take_keys(ui.ctx());
+            let by = if keys.dx != 0 { keys.dx } else { keys.dy } as isize;
+            let (home, end, pgup, pgdn) = ui.input_mut(|i| {
+                let mut key = |k: Key| i.consume_key(Modifiers::NONE, k);
+                (key(Key::Home), key(Key::End), key(Key::PageUp), key(Key::PageDown))
+            });
+            let len = self.files.len();
+            self.ring.step(by + if pgdn { 10 } else { 0 } - if pgup { 10 } else { 0 }, len);
+            if home {
+                self.ring.at = 0;
+            }
+            if end {
+                self.ring.at = len.saturating_sub(1);
+            }
+            let when = |secs: u64| if secs == 0 { String::new() } else { fmt_time(Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))) };
+            crate::carousel::show(ui, &self.files, self.files_rank, &mut self.ring, &when, empty);
             return;
         }
         let pick_at = ty.pick.as_ref().and_then(|p| ty.groups.iter().position(|g| &g.ext == p));
@@ -2542,14 +2684,27 @@ impl eframe::App for Gui {
 
         // Dialogs and actions run after drawing, while the lock is still held.
         let here = guard.active_tab().cur().clone();
+        // A delete that the "Delete this file?" dialog has just agreed to.
+        let mut agreed: Option<Vec<PathBuf>> = None;
         if let Some(a) = draw_prompt(&ctx, &mut self.prompt, here.as_deref()) {
+            if let (Action::Delete(paths), ViewMode::Types) = (&a, guard.view) {
+                agreed = Some(paths.clone());
+            }
             actions.push(a);
         }
         actions.extend(menu);
         if guard.view == ViewMode::Types {
-            // In the by-type view, Delete means the files chosen in its list, never the hidden folder selection.
-            let chosen: Vec<PathBuf> = self.type_sel.iter().cloned().collect();
+            // In the by-type view, Delete means the files chosen in its list, never the hidden folder
+            // selection. On the ring of files it means the file at the front, and asks first.
+            let on_ring = self.types_look == TypesLook::Files;
+            let chosen: Vec<PathBuf> = if on_ring { agreed.clone().unwrap_or_default() } else { self.type_sel.iter().cloned().collect() };
+            let mut ask = false;
             actions.retain_mut(|a| match a {
+                Action::Delete(paths) if on_ring => {
+                    let go = agreed.as_ref() == Some(paths);
+                    ask |= !go;
+                    go
+                }
                 Action::Delete(paths) => {
                     *paths = chosen.clone();
                     !paths.is_empty()
@@ -2563,6 +2718,9 @@ impl eframe::App for Gui {
                 }
                 _ => true,
             });
+            if ask && let Some(f) = self.files.get(self.ring.at) {
+                self.prompt = Prompt::Remove(f.path.clone(), f.size);
+            }
             if actions.iter().any(|a| matches!(a, Action::Delete(_))) {
                 self.toast = Some((format!("Moved {} to the Recycle Bin", count_label(&chosen)), false, Instant::now()));
                 self.type_sel.clear();

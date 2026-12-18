@@ -79,6 +79,7 @@ pub const PICTURES: &[(&str, &[u8])] = pictures![
     "sizes.png",
     "tabs.png",
     "types-bubbles.png",
+    "types-files.png",
     "types-scan.png",
     "types-sunburst.png",
     "types.png",

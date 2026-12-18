@@ -119,9 +119,9 @@ Type in the filter box and the picture narrows as you type. A file stays if the 
 
 Sizes and counts are then for the matching files only. The heading shows what you are matching. Clear the box to see everything again.
 
-### Three pictures
+### Three pictures by type
 
-The switch beside the heading chooses how the result is drawn. All three show the same numbers, and in all three you click an extension to list its files.
+The switch beside the heading chooses how the result is drawn. The first three show the same numbers by type, and in all three you click an extension to list its files. The fourth, **Files**, is [the ring of single files](#single-files-the-ring).
 
 | Picture | Shows | Best for |
 |---|---|---|
@@ -149,7 +149,37 @@ Kinds have their own colours. Extensions in **Other** each get a colour from the
 - A ring of blocks turns while it works, with the share of the drive covered so far and a count of files. On a fast drive this takes well under a minute.
 - That list is saved. After that, every folder on the drive appears in about a second, also after Dirtle is restarted.
 
+### Single files: the ring
+
+The fourth choice on the switch, **Files**, leaves types aside. It stands single files on a turning ring, in order. The file at the front is the selected one: it has a white outline, and its size, date, kind and full path are written under the ring.
+
+![The ring of files, biggest first](../img/types-files.png)
+
+A second switch chooses the order:
+
+| Order | The front file to begin with | Turning right goes to |
+|---|---|---|
+| **Biggest** | The biggest file | Smaller files |
+| **Newest** | The file changed most recently | Older files |
+| **Oldest** | The file changed longest ago | Newer files |
+
+| To | Do this |
+|---|---|
+| Turn the ring one file | **Right** or **Left**, or the mouse wheel |
+| Turn it ten files | **Page Down** or **Page Up** |
+| Go to the first or last file | **Home** or **End** |
+| Bring a file to the front | Click it |
+| Jump along the order | Click the track at the bottom |
+| Delete the file at the front | **Ctrl+Delete**, or the bin button. Dirtle asks first: **Enter** deletes, **Esc** keeps the file. |
+
+- A block's height is the file's size, on a compressed scale so that small files stay visible.
+- The ring holds the first 1,000 files of the order. Use the filter to reach others: it works here as in the other pictures.
+- After a delete the next file moves to the front, so you can work down the list.
+- Dates come from the saved list of files. If files have changed since it was made, press the refresh button.
+
 ### Keyboard
+
+These keys are for the sunburst, bubbles and blocks pictures.
 
 | Key | Does |
 |---|---|

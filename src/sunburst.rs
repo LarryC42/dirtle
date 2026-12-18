@@ -160,7 +160,7 @@ pub struct Out {
     pub hovered: Option<usize>,
 }
 
-fn backdrop(painter: &egui::Painter, rect: Rect) {
+pub fn backdrop(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(rect, 0.0, theme::WELL);
     for k in 0..28 {
         let r = rect.width().min(rect.height() * 1.6) * (0.72 - k as f32 * 0.024);
@@ -194,7 +194,7 @@ fn describe(ui: &mut egui::Ui, what: What, bytes: u64, files: usize, total: u64,
 /// The colour of an extension's slice or bubble. Extensions of a kind are lighter and darker
 /// shades of its colour. The catch-all kind has no colour of its own, so each of its
 /// extensions takes a hue from its name: the same extension is always the same colour.
-fn ext_colour(seg: &Seg, place: usize) -> Color32 {
+pub fn ext_colour(seg: &Seg, place: usize) -> Color32 {
     if seg.kind != DISTRICTS.len() - 1 {
         let c = COLOURS[seg.kind];
         return if place.is_multiple_of(2) { mix(c, Color32::WHITE, 0.14) } else { mix(c, Color32::BLACK, 0.12) };
