@@ -17,8 +17,8 @@ pub struct TypeGroup {
     /// Lower case, without the dot. Empty for files with no extension.
     pub ext: String,
     pub bytes: u64,
-    /// Largest first.
-    pub files: Vec<TypeFile>,
+    /// Largest first. Shared, so a filtered copy of a group costs little.
+    pub files: Vec<Arc<TypeFile>>,
 }
 
 impl TypeGroup {
@@ -43,7 +43,7 @@ pub fn group(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Vec<TypeGroup> 
         let ext = ext_of(&path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
         let g = map.entry(ext.clone()).or_insert_with(|| TypeGroup { ext, bytes: 0, files: Vec::new() });
         g.bytes += size;
-        g.files.push(TypeFile { path, size });
+        g.files.push(Arc::new(TypeFile { path, size }));
     }
     let mut groups: Vec<TypeGroup> = map.into_values().collect();
     for g in &mut groups {
@@ -53,6 +53,34 @@ pub fn group(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Vec<TypeGroup> 
     groups
 }
 
+/// Whether `hay` contains `needle`, which must already be lower case. Letters match whatever
+/// their case; nothing is copied, because this runs over every file on each keystroke.
+pub fn holds(hay: &str, needle: &str) -> bool {
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    n.is_empty() || (h.len() >= n.len() && h.windows(n.len()).any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b)))
+}
+
+/// Narrows groups by what the user typed. A file stays if the text is in the name of its
+/// kind ("p" keeps every program) or in its own name, extension included ("p" keeps
+/// pond.txt, ".vhdx" keeps every virtual disk).
+pub fn narrow(all: &[TypeGroup], filter: &str) -> Vec<TypeGroup> {
+    let needle = filter.trim().to_lowercase();
+    let mut out: Vec<TypeGroup> = all
+        .iter()
+        .filter_map(|g| {
+            let kind = crate::blocks::DISTRICTS[crate::blocks::district(false, &g.ext)];
+            let files: Vec<Arc<TypeFile>> = if holds(kind, &needle) {
+                g.files.clone()
+            } else {
+                g.files.iter().filter(|f| f.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| holds(n, &needle))).cloned().collect()
+            };
+            (!files.is_empty()).then(|| TypeGroup { ext: g.ext.clone(), bytes: files.iter().map(|f| f.size).sum(), files })
+        })
+        .collect();
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.ext.cmp(&b.ext)));
+    out
+}
+
 /// What a finished request brings back: the groups, and when the index behind them was built.
 type Found = (Vec<TypeGroup>, u64);
 
@@ -60,7 +88,12 @@ type Found = (Vec<TypeGroup>, u64);
 #[derive(Default)]
 pub struct Types {
     pub root: Option<PathBuf>,
+    /// What is shown: everything found, narrowed by the filter.
     pub groups: Vec<TypeGroup>,
+    /// Everything found, whatever the filter.
+    all: Vec<TypeGroup>,
+    /// The text the groups are narrowed by.
+    pub filter: String,
     /// The extension whose files are listed.
     pub pick: Option<String>,
     pub scanning: bool,
@@ -87,6 +120,7 @@ impl Types {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.groups.clear();
+        self.all.clear();
         self.pick = None;
         self.rx = None;
         self.scanning = root.is_some();
@@ -111,7 +145,8 @@ impl Types {
     pub fn poll(&mut self) {
         match self.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok((groups, built))) => {
-                self.groups = groups;
+                self.all = groups;
+                self.refilter();
                 self.built = Some(built);
                 self.rx = None;
                 self.scanning = false;
@@ -143,12 +178,25 @@ impl Types {
             return;
         }
         self.store.forget(&gone);
-        for g in &mut self.groups {
+        for g in &mut self.all {
             g.files.retain(|f| !gone.iter().any(|d| f.path.starts_with(d)));
             g.bytes = g.files.iter().map(|f| f.size).sum();
         }
-        self.groups.retain(|g| !g.files.is_empty());
-        self.groups.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.ext.cmp(&b.ext)));
+        self.all.retain(|g| !g.files.is_empty());
+        self.all.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.ext.cmp(&b.ext)));
+        self.refilter();
+    }
+
+    /// Narrows what is shown by `filter`. Costs nothing when the text has not changed.
+    pub fn set_filter(&mut self, filter: &str) {
+        if self.filter != filter {
+            self.filter = filter.to_owned();
+            self.refilter();
+        }
+    }
+
+    fn refilter(&mut self) {
+        self.groups = narrow(&self.all, &self.filter);
         if self.picked().is_none() {
             self.pick = None;
         }
@@ -191,6 +239,27 @@ mod tests {
         // a.txt still exists, so it stays; the png group is gone and so is the pick.
         assert_eq!(t.groups.iter().map(|g| g.files.len()).collect::<Vec<_>>(), vec![2, 1]);
         assert!(t.pick.is_none());
+
+        // The filter: by kind, by extension, by file name.
+        std::fs::write(dir.join("pond.rs"), "12").unwrap();
+        std::fs::write(dir.join("app.exe"), "123").unwrap();
+        t.start(Some(dir.clone()), true);
+        while t.scanning {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            t.poll();
+        }
+        let shown = |t: &Types| t.groups.iter().map(|g| (g.label(), g.files.len(), g.bytes)).collect::<Vec<_>>();
+        t.set_filter("P");
+        // Every program, and pond.rs for its name; the .txt files and the nameless one are out.
+        assert_eq!(shown(&t), vec![(".exe".to_string(), 1, 3), (".rs".into(), 1, 2)]);
+        t.set_filter(".txt");
+        assert_eq!(shown(&t), vec![(".txt".to_string(), 2, 40)]);
+        t.set_filter("docu");
+        assert_eq!(shown(&t), vec![(".txt".to_string(), 2, 40)], "txt is a document");
+        t.set_filter("zzz");
+        assert!(t.groups.is_empty());
+        t.set_filter("");
+        assert_eq!(t.groups.len(), 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

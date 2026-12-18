@@ -36,6 +36,8 @@ Every item is a rectangle sized by how much space it uses. Big rectangles are bi
 - **Double-click a folder** to look inside it. **Double-click a file** to open it.
 - Use the buttons above the treemap to go up one level or return to the tab's folder.
 
+The filter narrows the treemap. It matches names, and also kinds: `d` keeps a folder called `data` and every document. The kinds are the ones the [Blocks](#blocks) view uses.
+
 Looking inside a folder in the treemap does not change the tab's folder. Items with no size yet, and empty files, are not drawn.
 
 ![The treemap of the Windows folder](../img/treemap.png)
@@ -58,7 +60,9 @@ The folder as a small city of glass blocks. Every item is one block.
 | Move the city | Drag the ground |
 | Move or copy an item | Drag its block onto a folder block, a tab or a quick nav |
 
-Names appear on the roofs once you zoom in far enough. The filter narrows the city as it narrows the list.
+Names appear on the roofs once you zoom in far enough.
+
+The filter narrows the city. Here it matches names and also kinds: `d` keeps a folder called `data` and every document, and `pic` keeps every picture.
 
 Heights use a compressed scale, so small items stay visible beside huge ones. Use the [treemap](#treemap) when you need true proportions.
 
@@ -70,6 +74,15 @@ Answers "which kinds of file are using the space?" Dirtle looks through the fold
 
 - Files with no extension are grouped as **(none)**.
 - Extensions are gathered into the same kinds as the Blocks view: Pictures, Documents, Code and so on. Anything Dirtle does not recognise is **Other**.
+
+### Filtering
+
+Type in the filter box and the picture narrows as you type. A file stays if the text is found in either of these:
+
+- **the name of its kind**: `p` keeps every program, `pic` every picture
+- **its own name, extension included**: `p` also keeps `pond.txt`, and `.vhdx` keeps every virtual disk
+
+Sizes and counts are then for the matching files only. The heading shows what you are matching. Clear the box to see everything again.
 
 ### Three pictures
 

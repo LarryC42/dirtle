@@ -228,6 +228,9 @@ pub struct Tab {
     /// Refresh collects into here and swaps at the end, so the list does not blank out.
     staging: Option<Vec<Entry>>,
     pub pending_select: Option<PathBuf>,
+    /// The filter also matches the name of an item's kind ("d" keeps documents). Set for
+    /// the views that group or colour by kind.
+    pub by_kind: bool,
     /// `.gitignore` matchers for this folder; empty outside a git repository.
     pub ignores: Vec<Gitignore>,
 }
@@ -251,6 +254,7 @@ impl Tab {
             rx: None,
             staging: None,
             pending_select: None,
+            by_kind: false,
             ignores: Vec::new(),
         }
     }
@@ -385,11 +389,12 @@ impl Tab {
         // Keep the focused item (by path) across rebuilds, so sorting and streaming don't move it.
         let prev = self.focus.and_then(|vi| self.view.get(vi)).map(|&ei| self.entries[ei].path.clone());
         let q = self.filter.to_lowercase();
+        let by_kind = self.by_kind;
         let entries = &self.entries;
         let mut view: Vec<usize> = (0..entries.len())
             .filter(|&i| {
                 let e = &entries[i];
-                e.is_parent || (vis.shows(e, self.is_ignored(e)) && (q.is_empty() || e.name.to_lowercase().contains(&q)))
+                e.is_parent || (vis.shows(e, self.is_ignored(e)) && filter_keeps(e, &q, by_kind))
             })
             .collect();
         let (key, asc) = (self.sort, self.ascending);
@@ -683,6 +688,12 @@ pub fn squarify(vals: &[f64], bounds: Rect2) -> Vec<Rect2> {
     out
 }
 
+/// Whether the filter text `q` (lower case) keeps `e`: it is in the item's name, or, when
+/// `by_kind`, in the name of its kind: "d" keeps a folder called data and every document.
+pub fn filter_keeps(e: &Entry, q: &str, by_kind: bool) -> bool {
+    q.is_empty() || e.name.to_lowercase().contains(q) || (by_kind && crate::blocks::DISTRICTS[crate::blocks::district(e.is_dir, &e.ext)].to_lowercase().contains(q))
+}
+
 /// How the folder's contents are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMode {
@@ -810,12 +821,14 @@ impl Explorer {
     /// Treemap tiles as (index into `treemap_entries`, size), largest first. Hidden and
     /// ".." items are left out, as are zero sizes.
     pub fn treemap_items(&self) -> Vec<(usize, u64)> {
+        // The filter narrows the treemap too, by name or by kind.
+        let q = self.active_tab().filter.to_lowercase();
         let sizes = self.sizes.lock().unwrap();
         let mut items: Vec<(usize, u64)> = self
             .treemap_entries()
             .iter()
             .enumerate()
-            .filter(|(_, e)| !e.is_parent && self.vis.shows(e, self.active_tab().is_ignored(e)))
+            .filter(|(_, e)| !e.is_parent && self.vis.shows(e, self.active_tab().is_ignored(e)) && filter_keeps(e, &q, true))
             .filter_map(|(i, e)| {
                 let s = entry_size(e, &sizes);
                 (s > 0).then_some((i, s))
@@ -879,6 +892,15 @@ impl Explorer {
                 auto_measure = Some(());
             }
         }
+        // In the views that show kinds, the filter matches kinds as well as names.
+        let by_kind = matches!(self.view, ViewMode::Blocks | ViewMode::Treemap);
+        let active = self.active;
+        if self.tabs[active].by_kind != by_kind {
+            self.tabs[active].by_kind = by_kind;
+            if !rebuild.contains(&active) {
+                rebuild.push(active);
+            }
+        }
         if !rebuild.is_empty() {
             let sizes = self.sizes.lock().unwrap();
             for i in rebuild {
@@ -908,8 +930,12 @@ impl Explorer {
             let root = self.active_tab().cur().clone();
             self.cone.start(root, self.vis.hidden);
         }
-        // The by-type view follows the active tab's folder.
+        // The by-type view follows the active tab's folder, and its filter.
         self.types.poll();
+        if self.view == ViewMode::Types {
+            let filter = self.active_tab().filter.clone();
+            self.types.set_filter(&filter);
+        }
         if self.view == ViewMode::Types && self.types.root != *self.active_tab().cur() {
             let root = self.active_tab().cur().clone();
             self.types.start(root, false);
@@ -1516,5 +1542,28 @@ mod drop_tests {
         // A folder cannot go inside itself.
         assert!(ex.apply(Action::Transfer { paths: vec![root.clone()], dest: b.clone(), mv: true }).is_err());
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    fn entry(name: &str, is_dir: bool) -> Entry {
+        Entry { name: name.into(), path: PathBuf::from(name), is_dir, size: 1, modified: None, ext: crate::types::ext_of(name), hidden: false, is_parent: false }
+    }
+
+    #[test]
+    fn the_filter_matches_names_and_in_kind_views_kinds() {
+        let (data, report, song) = (entry("data", true), entry("report.pdf", false), entry("song.mp3", false));
+        // By name only: "d" finds the data folder and report.pdf (the d in pdf), not the song.
+        assert!(filter_keeps(&data, "d", false) && filter_keeps(&report, "d", false) && !filter_keeps(&song, "d", false));
+        // "doc" is in no name, but it is in "Documents".
+        assert!(!filter_keeps(&report, "doc", false));
+        assert!(filter_keeps(&report, "doc", true));
+        // Kinds: "med" keeps media, "fold" keeps folders.
+        assert!(filter_keeps(&song, "med", true) && !filter_keeps(&report, "med", true));
+        assert!(filter_keeps(&data, "fold", true) && !filter_keeps(&song, "fold", true));
+        assert!(filter_keeps(&song, "", false));
     }
 }

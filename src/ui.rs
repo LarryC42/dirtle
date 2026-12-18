@@ -117,6 +117,10 @@ pub struct Gui {
     drop_menu: Option<DropMenu>,
     prompt: Prompt,
     filter_edit: String,
+    /// The tab and folder last shown, to notice navigation; and whether the filter text is
+    /// waiting to be selected because of it.
+    last_place: Option<(usize, Option<PathBuf>)>,
+    select_filter: bool,
     /// Set by keyboard moves so the table scrolls the focused row into view.
     scroll_to_focus: bool,
     /// Where the right-click dial is open (screen position), if it is.
@@ -198,6 +202,8 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 // Testing aid: DIRTLE_OPEN=new starts with the New dialog showing.
                 prompt: if start_overlay == "new" { Prompt::NewItem { is_dir: true, name: "New folder".into() } } else { Prompt::None },
                 filter_edit: String::new(),
+                last_place: None,
+                select_filter: false,
                 scroll_to_focus: false,
                 last_focus: None,
                 radial: None,
@@ -1296,7 +1302,8 @@ impl Gui {
                         }
                     }
                 });
-                let note = format!("{} types · {files} files · {} · file list from {age}", ty.groups.len(), fmt_size(bytes));
+let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("matching \u{201c}{}\u{201d} · ", ty.filter.trim()) };
+                let note = format!("{narrowed}{} types · {files} files · {} · file list from {age}", ty.groups.len(), fmt_size(bytes));
                 ui.add(egui::Label::new(RichText::new(note).weak()).truncate());
             }
         });
@@ -1326,7 +1333,13 @@ impl Gui {
             .collect();
         let full = ui.available_size();
         let city_h = if picked.is_some() { (full.y * 0.44).max(170.0) } else { full.y };
-        let empty = if ty.scanning { "Scanning…" } else { "No files in this folder or below it." };
+        let empty = if ty.scanning {
+            "Scanning…"
+        } else if ty.filter.trim().is_empty() {
+            "No files in this folder or below it."
+        } else {
+            "No files here match the filter."
+        };
         if ty.scanning {
             // Waiting for the drive's list of files: being read from disk, or made by a scan.
             match ty.scan() {
@@ -1803,6 +1816,13 @@ impl eframe::App for Gui {
         if self.filter_edit != guard.active_tab().filter {
             self.filter_edit = guard.active_tab().filter.clone();
         }
+        // Arriving somewhere, in any view, selects whatever filter text that place has, so
+        // typing replaces it.
+        let place = (guard.active, guard.active_tab().cur().clone());
+        if self.last_place.as_ref() != Some(&place) {
+            self.last_place = Some(place);
+            self.select_filter = true;
+        }
 
         // Help (F1) and About sit over the window. While one is open it owns the keyboard:
         // list keys are off and the filters do not pull focus back.
@@ -2080,7 +2100,7 @@ impl eframe::App for Gui {
                         .desired_width(f32::INFINITY)
                         .hint_text("Filter files and folders"),
                 );
-                if folder.gained_focus() {
+                if folder.gained_focus() || std::mem::take(&mut self.select_filter) {
                     select_all_text(ui.ctx(), filter_id(), self.filter_edit.chars().count());
                 }
                 if folder.changed() {
