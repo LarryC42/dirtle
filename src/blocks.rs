@@ -11,7 +11,7 @@ use std::time::Instant;
 /// The districts, in the order they are laid out.
 pub const DISTRICTS: [&str; 8] = ["Folders", "Pictures", "Documents", "Code", "Media", "Archives", "Programs", "Other"];
 
-const COLOURS: [Color32; 8] = [
+pub const COLOURS: [Color32; 8] = [
     Color32::from_rgb(255, 190, 84),
     Color32::from_rgb(176, 148, 255),
     Color32::from_rgb(96, 208, 255),
@@ -189,12 +189,12 @@ pub struct CityOut {
     pub bounds: Vec<(usize, Rect)>,
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-fn glass(c: Color32, alpha: f32) -> Color32 {
+pub fn glass(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha.min(1.0) * 255.0) as u8)
 }
 

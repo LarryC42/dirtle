@@ -31,6 +31,7 @@ mod rules;
 mod mcp;
 mod scan;
 mod shell;
+mod sunburst;
 mod theme;
 mod thumbs;
 mod types;

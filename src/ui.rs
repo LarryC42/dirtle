@@ -76,6 +76,14 @@ fn drag_source(resp: &egui::Response, path: &Path) {
     }
 }
 
+/// The pictures the by-type view can draw.
+#[derive(Clone, Copy, PartialEq)]
+enum TypesLook {
+    Sunburst,
+    Bubbles,
+    City,
+}
+
 /// How long ago, in words.
 fn age_text(secs: u64) -> String {
     match secs {
@@ -143,6 +151,9 @@ pub struct Gui {
     types_city: crate::blocks::State,
     cone: crate::cone::State,
     types_was_scanning: bool,
+    /// Which picture the by-type view draws.
+    types_look: TypesLook,
+    types_round: crate::sunburst::State,
     type_sel: std::collections::BTreeSet<PathBuf>,
     type_anchor: Option<usize>,
 }
@@ -221,6 +232,12 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 types_city: Default::default(),
                 cone: Default::default(),
                 types_was_scanning: false,
+                types_look: match start_overlay.as_str() {
+                    "types:city" => TypesLook::City,
+                    "types:bubbles" => TypesLook::Bubbles,
+                    _ => TypesLook::Sunburst,
+                },
+                types_round: Default::default(),
                 type_sel: Default::default(),
                 type_anchor: None,
             }))
@@ -1261,7 +1278,25 @@ impl Gui {
                 if icon_button(ui, Icon::Refresh, &format!("Scan all of {drive} again. The list of its files was made {age} and is kept between runs."), "", true, false).clicked() {
                     out.push(Action::TypesRescan);
                 }
-                let note = format!("{} types · {files} files · {} · file list from {age}. Click a tower to list its files.", ty.groups.len(), fmt_size(bytes));
+                // The switch between the three pictures.
+                egui::Frame::new().fill(theme::WELL).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(8).inner_margin(egui::Margin::same(2)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (look, label, tip) in [
+                        (TypesLook::Sunburst, "Sunburst", "A sphere cut in half: kinds in the inner ring, extensions in the outer ring, each slice as wide as its share of the space"),
+                        (TypesLook::Bubbles, "Bubbles", "A sphere for each extension, gathered by kind. A bubble's area is its share of the space"),
+                        (TypesLook::City, "Blocks", "A tower for each extension, however small. Heights are compressed, so every type can be seen"),
+                    ] {
+                        let on = self.types_look == look;
+                        let text = RichText::new(label).small().color(if on { theme::TEXT_STRONG } else { theme::TEXT_WEAK });
+                        let button = egui::Button::new(text).fill(if on { theme::SELECT } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(6);
+                        if ui.add(button).on_hover_text(tip).clicked() && !on {
+                            self.types_look = look;
+                            self.types_city.rebuild();
+                            self.types_round.rebuild();
+                        }
+                    }
+                });
+                let note = format!("{} types · {files} files · {} · file list from {age}", ty.groups.len(), fmt_size(bytes));
                 ui.add(egui::Label::new(RichText::new(note).weak()).truncate());
             }
         });
@@ -1269,6 +1304,7 @@ impl Gui {
         self.types_city.enter(&ty.root);
         if self.types_was_scanning && !ty.scanning {
             self.types_city.rebuild();
+            self.types_round.rebuild();
         }
         self.types_was_scanning = ty.scanning;
 
@@ -1303,7 +1339,29 @@ impl Gui {
             }
             return;
         }
-        let got = ui.allocate_ui(egui::vec2(full.x, city_h), |ui| blocks::city(ui, &tiles, &mut self.types_city, empty)).inner;
+        let pick_at = ty.pick.as_ref().and_then(|p| ty.groups.iter().position(|g| &g.ext == p));
+        let look = self.types_look;
+        let (hovered, resp, tips) = ui
+            .allocate_ui(egui::vec2(full.x, city_h), |ui| {
+                if look == TypesLook::City {
+                    let got = blocks::city(ui, &tiles, &mut self.types_city, empty);
+                    return (got.hovered, got.resp, true);
+                }
+                use crate::sunburst::{self, Seg};
+                let segs: Vec<Seg> = ty.groups.iter().map(|g| Seg { label: g.label(), kind: blocks::district(false, &g.ext), bytes: g.bytes, files: g.files.len() }).collect();
+                let got = if look == TypesLook::Sunburst {
+                    sunburst::sunburst(ui, &segs, pick_at, &mut self.types_round, empty)
+                } else {
+                    sunburst::bubbles(ui, &segs, pick_at, &mut self.types_round, empty)
+                };
+                (got.hovered, got.resp, false)
+            })
+            .inner;
+        struct Got {
+            hovered: Option<usize>,
+            resp: egui::Response,
+        }
+        let got = Got { hovered, resp };
         if let Some(i) = got.hovered {
             let g = &ty.groups[i];
             if got.resp.clicked() {
@@ -1312,11 +1370,13 @@ impl Gui {
                 self.type_sel.clear();
                 self.type_anchor = None;
             }
-            got.resp.on_hover_ui_at_pointer(|ui| {
-                ui.strong(g.label());
-                ui.weak(format!("{} · {} files · {}", blocks::DISTRICTS[blocks::district(false, &g.ext)], g.files.len(), fmt_size(g.bytes)));
-                ui.weak("Click to list the files");
-            });
+            if tips {
+                got.resp.on_hover_ui_at_pointer(|ui| {
+                    ui.strong(g.label());
+                    ui.weak(format!("{} · {} files · {}", blocks::DISTRICTS[blocks::district(false, &g.ext)], g.files.len(), fmt_size(g.bytes)));
+                    ui.weak("Click to list the files");
+                });
+            }
         }
 
         let Some(g) = picked else { return };

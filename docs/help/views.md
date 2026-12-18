@@ -68,13 +68,42 @@ Heights use a compressed scale, so small items stay visible beside huge ones. Us
 
 Answers "which kinds of file are using the space?" Dirtle looks through the folder **and every folder below it**, and adds up the files by extension.
 
-- Each extension is one tower. Its height is the total size of all files with that extension.
-- Towers stand in the same districts as the Blocks view: Pictures, Documents, Code and so on.
 - Files with no extension are grouped as **(none)**.
-- The first time you use this view on a drive, Dirtle lists every file on the whole drive. A ring of blocks turns while it works, with the share of the drive covered so far and a count of files. On a fast drive this takes well under a minute.
+- Extensions are gathered into the same kinds as the Blocks view: Pictures, Documents, Code and so on. Anything Dirtle does not recognise is **Other**.
+
+### Three pictures
+
+The switch beside the heading chooses how the result is drawn. All three show the same numbers, and in all three you click an extension to list its files.
+
+| Picture | Shows | Best for |
+|---|---|---|
+| **Sunburst** | A sphere cut in half. On the cut face, the inner ring is the kinds and the outer ring is the extensions of each kind. | Seeing true shares at a glance |
+| **Bubbles** | A sphere for each extension, gathered into a larger clear bubble for each kind. | Comparing a few big types |
+| **Blocks** | A tower for each extension. | Seeing every type, however small |
+
+**Sunburst.** A slice is as wide as its share of the space. Extensions too small to draw are gathered into one grey slice for their kind, marked with a count such as **+12**. Drag sideways to turn it. The middle shows the total.
+
+![The sunburst: .pdb, .rlib and .o files take most of the space](../img/types-sunburst.png)
+
+**Bubbles.** A bubble's area is its share of the space. Only the 220 biggest types are drawn; a note says how many are left out.
+
+![The bubbles: one sphere for each extension, gathered by kind](../img/types-bubbles.png)
+
+**Blocks.** Heights are compressed, so small types stay visible beside huge ones. Do not read exact proportions from it.
+
+Kinds have their own colours. Extensions in **Other** each get a colour from their name, so the same extension is always the same colour.
+
+### The first time on a drive
+- The first time you use this view on a drive, Dirtle lists every file on the whole drive.
+
+![Listing a drive: a ring of blocks, the share covered, and a file count](../img/types-scan.png)
+
+- A ring of blocks turns while it works, with the share of the drive covered so far and a count of files. On a fast drive this takes well under a minute.
 - That list is saved. After that, every folder on the drive appears in about a second, also after Dirtle is restarted.
 
-**Click a tower** to list its files below the city, largest first, each with its full path.
+### Listing and deleting files
+
+**Click a slice, bubble or tower** to list that extension's files below the picture, largest first, each with its full path.
 
 | To | Do this |
 |---|---|
@@ -83,9 +112,9 @@ Answers "which kinds of file are using the space?" Dirtle looks through the fold
 | Choose every file of this type | **Choose all**, or **Ctrl+A** |
 | Delete the chosen files | The bin button above the list, or **Ctrl+Delete** |
 | Open a file | Double-click it |
-| Close the list | The **X** above it, or click the tower again |
+| Close the list | The **X** above it, or click the same extension again |
 
-Deleted files go to the Recycle Bin, so you can get them back. The towers shrink at once; there is no second scan.
+Deleted files go to the Recycle Bin, so you can get them back. The picture updates at once; there is no second scan.
 
 In this view, Delete always means the files chosen in this list. It never touches what was selected in another view. Cut and Rename are switched off here.
 
