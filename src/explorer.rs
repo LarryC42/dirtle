@@ -121,7 +121,7 @@ pub enum Action {
     TmReset,
     /// By-type view: list the files with this extension (lower case, no dot), or none.
     TypesPick(Option<String>),
-    /// By-type view: scan the folder again.
+    /// By-type view: build the drive's index again.
     TypesRescan,
     Cut(Vec<PathBuf>),
     Copy(Vec<PathBuf>),
@@ -912,7 +912,7 @@ impl Explorer {
         self.types.poll();
         if self.view == ViewMode::Types && self.types.root != *self.active_tab().cur() {
             let root = self.active_tab().cur().clone();
-            self.types.start(root);
+            self.types.start(root, false);
         }
         match self.tm_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(Ok(entries))) => {
@@ -1171,8 +1171,9 @@ impl Explorer {
                 self.types.pick = ext;
             }
             Action::TypesRescan => {
+                // Scans the whole drive again, not only this folder.
                 let root = self.active_tab().cur().clone();
-                self.types.start(root);
+                self.types.start(root, true);
             }
             Action::Cut(paths) => return self.set_clipboard(true, paths),
             Action::Copy(paths) => return self.set_clipboard(false, paths),

@@ -76,6 +76,16 @@ fn drag_source(resp: &egui::Response, path: &Path) {
     }
 }
 
+/// How long ago, in words.
+fn age_text(secs: u64) -> String {
+    match secs {
+        0..90 => "just now".into(),
+        90..5400 => format!("{} minutes ago", (secs + 30) / 60),
+        5400..129_600 => format!("{} hours ago", (secs + 1800) / 3600),
+        _ => format!("{} days ago", (secs + 43_200) / 86_400),
+    }
+}
+
 /// The last part of a path, for messages.
 fn short_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
@@ -1245,14 +1255,13 @@ impl Gui {
         let bytes: u64 = ty.groups.iter().map(|g| g.bytes).sum();
         ui.horizontal(|ui| {
             ui.strong(format!("By type: {}", ty.root.as_deref().map(short_name).unwrap_or_default()));
-            if ty.scanning {
-                ui.spinner();
-                ui.weak(format!("Looking through every folder below… {} files so far", ty.seen()));
-            } else {
-                if icon_button(ui, Icon::Refresh, "Scan this folder again", "", true, false).clicked() {
+            if !ty.scanning {
+                let drive = ty.root.as_ref().map(|r| ty.store.root_of(r).display().to_string()).unwrap_or_default();
+                let age = ty.built.map(|b| age_text(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(b).saturating_sub(b))).unwrap_or_default();
+                if icon_button(ui, Icon::Refresh, &format!("Scan all of {drive} again. The list of its files was made {age} and is kept between runs."), "", true, false).clicked() {
                     out.push(Action::TypesRescan);
                 }
-                let note = format!("{} types · {files} files · {}. Click a tower to list its files.", ty.groups.len(), fmt_size(bytes));
+                let note = format!("{} types · {files} files · {} · file list from {age}. Click a tower to list its files.", ty.groups.len(), fmt_size(bytes));
                 ui.add(egui::Label::new(RichText::new(note).weak()).truncate());
             }
         });
@@ -1282,6 +1291,18 @@ impl Gui {
         let full = ui.available_size();
         let city_h = if picked.is_some() { (full.y * 0.44).max(170.0) } else { full.y };
         let empty = if ty.scanning { "Scanning…" } else { "No files in this folder or below it." };
+        if ty.scanning {
+            // Waiting for the drive's list of files: being read from disk, or made by a scan.
+            match ty.scan() {
+                Some(scan) if !scan.loading => {
+                    let used = explorer::drive_space(&scan.drive).map(|s| s.total.saturating_sub(s.free)).filter(|u| *u > 0);
+                    let part = used.map(|u| (scan.bytes as f32 / u as f32).min(0.99));
+                    blocks::spinner(ui, part, &format!("Listing every file on {}", scan.drive.display()), &format!("{} files · {} so far. This is done once; after that every folder is instant.", scan.files, fmt_size(scan.bytes)));
+                }
+                _ => blocks::spinner(ui, None, "Reading the saved list of files", ""),
+            }
+            return;
+        }
         let got = ui.allocate_ui(egui::vec2(full.x, city_h), |ui| blocks::city(ui, &tiles, &mut self.types_city, empty)).inner;
         if let Some(i) = got.hovered {
             let g = &ty.groups[i];

@@ -1,9 +1,9 @@
 //! Sizes by file type: every file under a folder, grouped by extension.
 
-use crate::scan::read_dir_fast;
+use crate::index::Store;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
@@ -53,30 +53,10 @@ pub fn group(files: impl IntoIterator<Item = (PathBuf, u64)>) -> Vec<TypeGroup> 
     groups
 }
 
-/// Every file under `root`. Junctions and links are not followed.
-fn walk(root: &Path, cancel: &AtomicBool, seen: &AtomicUsize) -> Vec<(PathBuf, u64)> {
-    let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let _ = read_dir_fast(&dir, &mut |e| {
-            if e.is_dir {
-                if !e.is_reparse {
-                    stack.push(dir.join(&e.name));
-                }
-            } else {
-                files.push((dir.join(&e.name), e.size));
-            }
-            true
-        });
-        seen.store(files.len(), Ordering::Relaxed);
-    }
-    files
-}
+/// What a finished request brings back: the groups, and when the index behind them was built.
+type Found = (Vec<TypeGroup>, u64);
 
-/// The by-type picture of one folder, filled in by a background scan.
+/// The by-type picture of one folder, taken from the index of its drive.
 #[derive(Default)]
 pub struct Types {
     pub root: Option<PathBuf>,
@@ -84,17 +64,28 @@ pub struct Types {
     /// The extension whose files are listed.
     pub pick: Option<String>,
     pub scanning: bool,
-    rx: Option<Receiver<Vec<TypeGroup>>>,
+    /// When the index these groups came from was built, in seconds since 1970.
+    pub built: Option<u64>,
+    pub store: Store,
+    rx: Option<Receiver<Found>>,
     cancel: Arc<AtomicBool>,
-    seen: Arc<AtomicUsize>,
+}
+
+/// How far a drive scan has got.
+pub struct Scan {
+    pub drive: PathBuf,
+    pub files: usize,
+    pub bytes: u64,
+    /// The saved index is being read; nothing is being scanned.
+    pub loading: bool,
 }
 
 impl Types {
-    /// Starts over on `root`; `None` clears.
-    pub fn start(&mut self, root: Option<PathBuf>) {
+    /// Starts over on `root`; `None` clears. `fresh` scans the drive again and does not
+    /// use the index already held or saved.
+    pub fn start(&mut self, root: Option<PathBuf>, fresh: bool) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
-        self.seen = Arc::new(AtomicUsize::new(0));
         self.groups.clear();
         self.pick = None;
         self.rx = None;
@@ -102,22 +93,26 @@ impl Types {
         self.root = root.clone();
         if let Some(root) = root {
             let (tx, rx) = mpsc::channel();
-            let (cancel, seen) = (self.cancel.clone(), self.seen.clone());
+            let (cancel, store) = (self.cancel.clone(), self.store.clone());
             self.rx = Some(rx);
             std::thread::spawn(move || {
-                let files = walk(&root, &cancel, &seen);
-                if !cancel.load(Ordering::Relaxed) {
-                    let _ = tx.send(group(files));
+                let drive = store.root_of(&root);
+                if let Some(index) = store.get(&drive, fresh, &cancel)
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    let index = index.read().unwrap();
+                    let _ = tx.send((group(index.under(&root)), index.built));
                 }
             });
         }
     }
 
-    /// Takes in a finished scan.
+    /// Takes in a finished request.
     pub fn poll(&mut self) {
         match self.rx.as_ref().map(|rx| rx.try_recv()) {
-            Some(Ok(groups)) => {
+            Some(Ok((groups, built))) => {
                 self.groups = groups;
+                self.built = Some(built);
                 self.rx = None;
                 self.scanning = false;
             }
@@ -129,9 +124,11 @@ impl Types {
         }
     }
 
-    /// Files found so far by a scan in progress.
-    pub fn seen(&self) -> usize {
-        self.seen.load(Ordering::Relaxed)
+    /// The drive scan this view is waiting for, if one is running.
+    pub fn scan(&self) -> Option<Scan> {
+        let drive = self.store.root_of(self.root.as_ref()?);
+        let p = self.store.progress(&drive)?;
+        Some(Scan { drive, files: p.files.load(Ordering::Relaxed), bytes: p.bytes.load(Ordering::Relaxed), loading: p.loading.load(Ordering::Relaxed) })
     }
 
     pub fn picked(&self) -> Option<&TypeGroup> {
@@ -139,10 +136,15 @@ impl Types {
         self.groups.iter().find(|g| &g.ext == ext)
     }
 
-    /// Drops files that were deleted, so the picture stays true without another scan.
+    /// Drops files that were deleted, here and in the index, so neither needs another scan.
     pub fn forget(&mut self, deleted: &[PathBuf]) {
+        let gone: Vec<PathBuf> = deleted.iter().filter(|p| !p.exists()).cloned().collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.store.forget(&gone);
         for g in &mut self.groups {
-            g.files.retain(|f| !(deleted.iter().any(|d| f.path.starts_with(d)) && !f.path.exists()));
+            g.files.retain(|f| !gone.iter().any(|d| f.path.starts_with(d)));
             g.bytes = g.files.iter().map(|f| f.size).sum();
         }
         self.groups.retain(|g| !g.files.is_empty());
@@ -173,8 +175,8 @@ mod tests {
         for (name, len) in [("a.txt", 10), ("sub/b.TXT", 30), ("c.png", 25), ("noext", 1)] {
             std::fs::write(dir.join(name), vec![0u8; len]).unwrap();
         }
-        let mut t = Types::default();
-        t.start(Some(dir.clone()));
+        let mut t = Types { store: Store::scoped(dir.clone(), None), ..Default::default() };
+        t.start(Some(dir.clone()), false);
         while t.scanning {
             std::thread::sleep(std::time::Duration::from_millis(5));
             t.poll();

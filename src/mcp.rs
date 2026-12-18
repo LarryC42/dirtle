@@ -298,11 +298,14 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         "types_scan" => {
             // Scans the current folder and everything under it, then reports each extension.
             ex.lock().unwrap().apply(Action::SetView(explorer::ViewMode::Types))?;
-            ex.lock().unwrap().apply(Action::TypesRescan)?;
-            wait_idle(ex, std::time::Duration::from_secs(120), false);
+            if a.get("refresh").and_then(Value::as_bool).unwrap_or(false) {
+                ex.lock().unwrap().apply(Action::TypesRescan)?;
+            }
+            let started = std::time::Instant::now();
+            wait_idle(ex, std::time::Duration::from_secs(600), false);
             let e = ex.lock().unwrap();
             let groups: Vec<Value> = e.types.groups.iter().map(|g| json!({"ext": g.ext, "files": g.files.len(), "bytes": g.bytes})).collect();
-            Ok(json!({"root": e.types.root.as_ref().map(|p| p.display().to_string()), "scanning": e.types.scanning, "types": groups}))
+            Ok(json!({"root": e.types.root.as_ref().map(|p| p.display().to_string()), "scanning": e.types.scanning, "index_built": e.types.built, "seconds": started.elapsed().as_secs_f64(), "types": groups}))
         }
         "types_files" => {
             let ext = str_arg(a, "ext")?.trim_start_matches('.').to_lowercase();
@@ -392,7 +395,7 @@ fn tool_defs() -> Vec<Value> {
         tool("treemap_drill", "Drill the treemap into a folder.", json!({"path": s("folder path")}), &["path"]),
         tool("treemap_up", "Treemap: go up one level.", json!({}), &[]),
         tool("treemap_reset", "Treemap: return to the tab's folder.", json!({}), &[]),
-        tool("types_scan", "Sizes by file extension for the current folder and everything under it. Switches to the types view.", json!({}), &[]),
+        tool("types_scan", "Sizes by file extension for the current folder and everything under it, from the saved index of its drive (built on first use). Switches to the types view.", json!({"refresh": json!({"type": "boolean", "description": "scan the whole drive again first (slow)"})}), &[]),
         tool("types_files", "After types_scan: the files with one extension, largest first, with full paths. Use delete to remove them.", json!({"ext": s("extension, such as png; empty for files with none"), "limit": json!({"type": "integer", "description": "most files to return (default 200)"})}), &["ext"]),
     ]
 }

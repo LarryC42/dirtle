@@ -25,6 +25,7 @@ mod dnd;
 mod explorer;
 mod help;
 mod icons;
+mod index;
 mod navs;
 mod rules;
 mod mcp;

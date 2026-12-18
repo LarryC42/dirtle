@@ -71,7 +71,8 @@ Answers "which kinds of file are using the space?" Dirtle looks through the fold
 - Each extension is one tower. Its height is the total size of all files with that extension.
 - Towers stand in the same districts as the Blocks view: Pictures, Documents, Code and so on.
 - Files with no extension are grouped as **(none)**.
-- A large folder takes a while. A count of files found so far shows while it works.
+- The first time you use this view on a drive, Dirtle lists every file on the whole drive. A ring of blocks turns while it works, with the share of the drive covered so far and a count of files. On a fast drive this takes well under a minute.
+- That list is saved. After that, every folder on the drive appears in about a second, also after Dirtle is restarted.
 
 **Click a tower** to list its files below the city, largest first, each with its full path.
 
@@ -88,7 +89,15 @@ Deleted files go to the Recycle Bin, so you can get them back. The towers shrink
 
 In this view, Delete always means the files chosen in this list. It never touches what was selected in another view. Cut and Rename are switched off here.
 
-The round-arrow button beside the heading scans the folder again.
+### When the list is out of date
+
+The saved list is a snapshot. Files created, changed or removed since it was made are not reflected, apart from files you delete in this view. The heading says how old the list is, for example "file list from 3 hours ago".
+
+Press the round-arrow button beside the heading to list the whole drive again.
+
+The list is kept in `%LOCALAPPDATA%\dirtle`, one file for each drive. It can be large: roughly 40 MB for each million files. Deleting it is safe; Dirtle makes a new one when next needed.
+
+Each drive, and each network share, has its own list. Folders reached through a link or junction are not followed.
 
 ![By type: the .sys tower is picked and its files are listed with full paths](../img/types.png)
 

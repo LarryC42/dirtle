@@ -216,13 +216,64 @@ fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
 /// The three faces of a block that can be seen: top, left, right.
 fn faces(p: &impl Fn(f32, f32, f32) -> Pos2, b: &Block, h: f32, lift: f32) -> [[Pos2; 4]; 3] {
     const M: f32 = 0.13;
-    let (x0, y0, x1, y1) = (b.x as f32 + M, b.y as f32 + M, b.x as f32 + 1.0 - M, b.y as f32 + 1.0 - M);
-    let (lo, hi) = (lift, lift + h);
+    box_faces(p, (b.x as f32 + M, b.y as f32 + M, b.x as f32 + 1.0 - M, b.y as f32 + 1.0 - M), lift, lift + h)
+}
+
+/// The same three faces for any upright box: its footprint, and where it starts and ends in height.
+fn box_faces(p: &impl Fn(f32, f32, f32) -> Pos2, (x0, y0, x1, y1): (f32, f32, f32, f32), lo: f32, hi: f32) -> [[Pos2; 4]; 3] {
     [
         [p(x0, y0, hi), p(x1, y0, hi), p(x1, y1, hi), p(x0, y1, hi)],
         [p(x0, y1, hi), p(x1, y1, hi), p(x1, y1, lo), p(x0, y1, lo)],
         [p(x1, y0, hi), p(x1, y1, hi), p(x1, y1, lo), p(x1, y0, lo)],
     ]
+}
+
+/// Shown while a drive is being scanned: a ring of glass blocks turning in space, each rising
+/// and falling in a wave. With a known `progress` (0 to 1) the ring lights up block by block.
+pub fn spinner(ui: &mut egui::Ui, progress: Option<f32>, title: &str, detail: &str) {
+    let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::WELL);
+    for k in 0..28 {
+        let r = rect.width().min(rect.height() * 1.6) * (0.72 - k as f32 * 0.024);
+        painter.circle_filled(rect.center(), r, Color32::from_rgba_unmultiplied(70, 160, 200, 1));
+    }
+    let t = ui.input(|i| i.time) as f32;
+    let u = (rect.height() / 11.0).min(rect.width() / 14.0).clamp(14.0, 46.0);
+    let origin = rect.center() - egui::vec2(0.0, u * 0.9);
+    let p = |x: f32, y: f32, z: f32| origin + egui::vec2((x - y) * u, (x + y) * u * 0.5 - z * u * 0.92);
+    const N: usize = 12;
+    let lit = progress.map(|f| (f.clamp(0.0, 1.0) * N as f32).ceil() as usize);
+    let mut ring: Vec<(f32, f32, f32, usize)> = (0..N)
+        .map(|k| {
+            let a = k as f32 / N as f32 * std::f32::consts::TAU + t * 0.6;
+            let wave = 0.5 + 0.5 * (t * 3.2 - k as f32 * 0.9).sin();
+            (2.6 * a.cos(), 2.6 * a.sin(), 0.35 + 1.9 * wave * wave, k)
+        })
+        .collect();
+    // Back to front.
+    ring.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+    for (x, y, h, k) in ring {
+        let on = lit.is_none_or(|n| k < n);
+        let c = if on { COLOURS[k % 6] } else { COLOURS[7] };
+        let strength = if on { 1.0 } else { 0.35 };
+        let foot = box_faces(&p, (x - 0.42, y - 0.42, x + 0.42, y + 0.42), 0.0, 0.0)[0];
+        painter.add(egui::Shape::convex_polygon(foot.to_vec(), glass(c, 0.16 * strength), Stroke::NONE));
+        let quads = box_faces(&p, (x - 0.36, y - 0.36, x + 0.36, y + 0.36), 0.0, h);
+        let edge = Stroke::new(1.0, glass(mix(c, Color32::WHITE, 0.45), 0.85 * strength));
+        let fills = [glass(mix(c, Color32::WHITE, 0.30), 0.66 * strength), glass(c, 0.40 * strength), glass(mix(c, Color32::BLACK, 0.35), 0.52 * strength)];
+        for (quad, fill) in quads.iter().zip(fills).rev() {
+            painter.add(egui::Shape::convex_polygon(quad.to_vec(), fill, edge));
+        }
+    }
+    let mut y = origin.y + u * 3.6;
+    if let Some(f) = progress {
+        painter.text(egui::pos2(rect.center().x, y), Align2::CENTER_CENTER, format!("{:.0}%", f.clamp(0.0, 1.0) * 100.0), egui::FontId::proportional(26.0), theme::TEXT_STRONG);
+        y += 30.0;
+    }
+    painter.text(egui::pos2(rect.center().x, y), Align2::CENTER_CENTER, title, egui::FontId::proportional(15.0), theme::TEXT_STRONG);
+    painter.text(egui::pos2(rect.center().x, y + 22.0), Align2::CENTER_CENTER, detail, egui::FontId::proportional(12.5), theme::TEXT_WEAK);
+    ui.ctx().request_repaint();
 }
 
 /// Draws a city of `tiles` in the space left, with zooming, panning and hovering.
