@@ -48,11 +48,11 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
 }
 
 fn address_id() -> egui::Id {
-    egui::Id::new("address-bar")
+    egui::Id::unique("address-bar")
 }
 
 fn filter_id() -> egui::Id {
-    egui::Id::new("filter-box")
+    egui::Id::unique("filter-box")
 }
 
 fn fmt_time(t: Option<SystemTime>) -> String {
@@ -300,15 +300,11 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt) -> Vec<Action> 
         if delete {
             out.push(Action::Delete(ex.targets()));
         }
-        if f2 {
-            if let Some(e) = &focused_entry {
-                *prompt = Prompt::Rename(e.path.clone(), e.name.clone());
-            }
+        if let (true, Some(e)) = (f2, &focused_entry) {
+            *prompt = Prompt::Rename(e.path.clone(), e.name.clone());
         }
-        if enter {
-            if let Some(e) = &focused_entry {
-                out.push(Action::Open(e.path.clone()));
-            }
+        if let (true, Some(e)) = (enter, &focused_entry) {
+            out.push(Action::Open(e.path.clone()));
         }
         if arrow != 0 && !t.view.is_empty() {
             let base = t.focus.map(|f| f as isize).unwrap_or(-1);
@@ -474,11 +470,11 @@ impl eframe::App for Gui {
                     text += " · loading…";
                 }
                 ui.label(text);
-                if let Some((msg, err, at)) = &self.toast {
-                    if at.elapsed().as_secs() < 6 {
-                        let rt = RichText::new(msg);
-                        ui.label(if *err { rt.color(egui::Color32::LIGHT_RED) } else { rt });
-                    }
+                if let Some((msg, err, at)) = &self.toast
+                    && at.elapsed().as_secs() < 6
+                {
+                    let rt = RichText::new(msg);
+                    ui.label(if *err { rt.color(egui::Color32::LIGHT_RED) } else { rt });
                 }
             });
         });
