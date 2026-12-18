@@ -10,15 +10,14 @@ if errorlevel 1 (
 )
 
 rem A running dirtle.exe cannot be overwritten, but it can be renamed.
-rem Move it aside so the new build always lands; the old copy is removed
-rem now if it is free, otherwise on the next build.
-if exist "dirtle.old.exe" del /F /Q "dirtle.old.exe" >nul 2>&1
+rem Move it aside so the new build always lands. Copies moved aside by
+rem earlier builds are removed once the windows using them have closed.
+del /F /Q "dirtle.old*.exe" >nul 2>&1
 if exist "dirtle.exe" (
-    if exist "dirtle.old.exe" (
-        echo Close the older running Dirtle windows, then build again.
-        exit /b 1
-    )
-    move /Y "dirtle.exe" "dirtle.old.exe" >nul
+    del /F /Q "dirtle.exe" >nul 2>&1
+)
+if exist "dirtle.exe" (
+    move /Y "dirtle.exe" "dirtle.old-%RANDOM%.exe" >nul
     if errorlevel 1 (
         echo Could not replace dirtle.exe.
         exit /b 1
@@ -30,10 +29,9 @@ if errorlevel 1 (
     echo Copy failed.
     exit /b 1
 )
-del /F /Q "dirtle.old.exe" >nul 2>&1
 
-if exist "dirtle.old.exe" (
-    echo Built %~dp0dirtle.exe. A running Dirtle is still the old build; restart it.
+if exist "dirtle.old*.exe" (
+    echo Built %~dp0dirtle.exe. A running Dirtle is still an old build; restart it.
 ) else (
     echo Built %~dp0dirtle.exe
 )

@@ -264,7 +264,8 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32, vivid: bo
         }
         Icon::Rename => {
             // A pencil from its point at the lower left to its eraser at the upper right.
-            let (u, n, hw) = ((0.7071f32, -0.7071f32), (0.7071f32, 0.7071f32), 2.3f32);
+            let d = std::f32::consts::FRAC_1_SQRT_2;
+            let (u, n, hw) = ((d, -d), (d, d), 2.3f32);
             let on = |d: f32, side: f32| (3.4 + u.0 * d + n.0 * side, 16.6 + u.1 * d + n.1 * side);
             let band = |d0: f32, d1: f32, colours| a.fill(&[on(d0, -hw), on(d1, -hw), on(d1, hw), on(d0, hw)], colours);
             a.path(&[(9.5, 17.6), (17.0, 17.6)], 1.3, LINE_TEAL);
