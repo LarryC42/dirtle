@@ -14,6 +14,7 @@
 
 mod explorer;
 mod mcp;
+mod scan;
 mod ui;
 
 use explorer::Explorer;

@@ -1,14 +1,15 @@
 //! Core file-explorer state and operations. No GUI code here: the egui window
 //! and the MCP server both drive this same `Explorer`.
 
+use crate::scan::{self, Batch, RawEntry};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrd};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `None` means "This PC" (the drive list).
@@ -16,6 +17,8 @@ pub type Loc = Option<PathBuf>;
 pub type Sizes = Arc<Mutex<HashMap<PathBuf, u64>>>;
 
 const MAX_HISTORY: usize = 100;
+/// Entries per streamed batch: small enough that the first rows appear at once.
+const BATCH: usize = 256;
 /// Cap on items included in a state snapshot (the full list is still available).
 const STATE_ITEM_CAP: usize = 2000;
 
@@ -27,6 +30,32 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub ext: String,
+    /// Windows "hidden" attribute.
+    pub hidden: bool,
+    /// The synthetic ".." row that goes up one level.
+    pub is_parent: bool,
+}
+
+impl Entry {
+    /// Names starting with '.', such as `.git`. The ".." row is not a dot-file.
+    pub fn is_dotfile(&self) -> bool {
+        !self.is_parent && self.name.starts_with('.')
+    }
+}
+
+/// Which hidden items are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Visibility {
+    /// Show items with the Windows hidden attribute.
+    pub hidden: bool,
+    /// Show items whose name starts with '.'.
+    pub dot: bool,
+}
+
+impl Visibility {
+    fn shows(&self, e: &Entry) -> bool {
+        e.is_parent || ((!e.hidden || self.hidden) && (!e.is_dotfile() || self.dot))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -64,6 +93,7 @@ pub enum Action {
     Back,
     Forward,
     Up,
+    /// Reload the current folder (F5).
     Refresh,
     NewTab,
     CloseTab(usize),
@@ -79,8 +109,10 @@ pub enum Action {
     Sort(SortKey),
     SetSort { key: SortKey, ascending: bool },
     SetFilter(String),
+    SetVisibility(Visibility),
     /// `true` = treemap view, `false` = list view.
     SetView(bool),
+    /// Measure the subfolders of the current folder.
     Analyze,
     DrillDown(PathBuf),
     TmUp,
@@ -95,9 +127,80 @@ pub enum Action {
     Rename { path: PathBuf, name: String },
 }
 
+/// Messages from a listing thread.
+enum LoadMsg {
+    Batch(Vec<Entry>),
+    Done(Result<(), String>),
+}
+
+fn make_entry(dir: &Path, r: RawEntry) -> Entry {
+    let ext = if r.is_dir {
+        String::new()
+    } else {
+        Path::new(&r.name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    Entry {
+        path: dir.join(&r.name),
+        name: r.name,
+        is_dir: r.is_dir,
+        size: if r.is_dir { 0 } else { r.size },
+        modified: r.modified,
+        ext,
+        hidden: r.hidden,
+        is_parent: false,
+    }
+}
+
+/// The ".." row for `loc`, or None at a drive root and on the drive list.
+fn parent_entry(loc: &Loc) -> Option<Entry> {
+    let p = loc.as_ref()?.parent()?;
+    if p.as_os_str().is_empty() {
+        return None;
+    }
+    Some(Entry {
+        name: "..".into(),
+        path: p.to_path_buf(),
+        is_dir: true,
+        size: 0,
+        modified: None,
+        ext: String::new(),
+        hidden: false,
+        is_parent: true,
+    })
+}
+
+/// Streams a folder listing to `tx` in batches, so rows appear while the rest is still being read.
+fn spawn_listing(loc: Loc, tx: Sender<LoadMsg>) {
+    std::thread::spawn(move || {
+        let Some(dir) = loc else {
+            let _ = tx.send(LoadMsg::Batch(list_drives()));
+            let _ = tx.send(LoadMsg::Done(Ok(())));
+            return;
+        };
+        let mut batch = Vec::with_capacity(BATCH);
+        let res = scan::read_dir_fast(&dir, &mut |raw| {
+            batch.push(make_entry(&dir, raw));
+            if batch.len() >= BATCH {
+                return tx.send(LoadMsg::Batch(std::mem::take(&mut batch))).is_ok();
+            }
+            true
+        });
+        if !batch.is_empty() {
+            let _ = tx.send(LoadMsg::Batch(batch));
+        }
+        let done = res.map_err(|e| format!("{}: {e}", dir.display()));
+        let _ = tx.send(LoadMsg::Done(done));
+    });
+}
+
 pub struct Tab {
     pub history: Vec<Loc>,
     pub index: usize,
+    /// Everything read so far, including the ".." row. Hidden items are kept here and
+    /// filtered out of `view`, so toggling visibility needs no reload.
     pub entries: Vec<Entry>,
     /// Indices into `entries`, filtered and sorted. This is what the list shows.
     pub view: Vec<usize>,
@@ -109,7 +212,9 @@ pub struct Tab {
     pub filter: String,
     pub error: Option<String>,
     pub loading: bool,
-    rx: Option<mpsc::Receiver<Result<Vec<Entry>, String>>>,
+    rx: Option<Receiver<LoadMsg>>,
+    /// Refresh collects into here and swaps at the end, so the list does not blank out.
+    staging: Option<Vec<Entry>>,
     pub pending_select: Option<PathBuf>,
 }
 
@@ -129,6 +234,7 @@ impl Tab {
             error: None,
             loading: false,
             rx: None,
+            staging: None,
             pending_select: None,
         }
     }
@@ -177,58 +283,85 @@ impl Tab {
         self.error = None;
     }
 
-    /// Starts a background listing of the current location.
-    fn request_load(&mut self) {
+    /// Starts reading the current folder. `replace` keeps the old rows until the new
+    /// listing completes (used by refresh); otherwise rows stream in as they are read.
+    fn request_load(&mut self, replace: bool) {
         let loc = self.cur().clone();
         let (tx, rx) = mpsc::channel();
+        let mut head = Vec::new();
+        head.extend(parent_entry(&loc));
+        if replace {
+            self.staging = Some(head);
+        } else {
+            self.staging = None;
+            self.entries = head;
+            self.view.clear();
+            self.error = None;
+        }
         self.loading = true;
         self.rx = Some(rx);
-        std::thread::spawn(move || {
-            let result = match &loc {
-                None => Ok(list_drives()),
-                Some(p) => list_dir(p),
-            };
-            let _ = tx.send(result);
-        });
+        spawn_listing(loc, tx);
     }
 
-    /// Picks up a finished listing. Returns true if the entries changed.
-    fn poll(&mut self) -> bool {
-        let Some(rx) = &self.rx else { return false };
-        match rx.try_recv() {
-            Ok(Ok(entries)) => {
-                self.entries = entries;
-                self.error = None;
-                self.loading = false;
-                self.rx = None;
-                true
-            }
-            Ok(Err(e)) => {
-                self.error = Some(e);
-                self.entries.clear();
-                self.loading = false;
-                self.rx = None;
-                true
-            }
-            Err(mpsc::TryRecvError::Empty) => false,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.loading = false;
-                self.rx = None;
-                false
+    /// Applies streamed listing messages. Returns (changed, finished_ok).
+    fn poll(&mut self) -> (bool, bool) {
+        let Some(rx) = self.rx.take() else { return (false, false) };
+        let mut changed = false;
+        let mut finished = false;
+        loop {
+            match rx.try_recv() {
+                Ok(LoadMsg::Batch(v)) => {
+                    changed = true;
+                    match &mut self.staging {
+                        Some(s) => s.extend(v),
+                        None => self.entries.extend(v),
+                    }
+                }
+                Ok(LoadMsg::Done(res)) => {
+                    changed = true;
+                    self.loading = false;
+                    match (res, self.staging.take()) {
+                        (Ok(()), Some(s)) => self.entries = s,
+                        (Ok(()), None) => finished = true,
+                        (Err(e), _) => {
+                            self.error = Some(e);
+                            self.entries.clear();
+                        }
+                    }
+                    break;
+                }
+                Err(TryRecvError::Empty) => {
+                    self.rx = Some(rx);
+                    break;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.loading = false;
+                    self.staging = None;
+                    break;
+                }
             }
         }
+        (changed, finished)
     }
 
-    pub fn rebuild_view(&mut self, sizes: &HashMap<PathBuf, u64>) {
+    /// Rebuilds `view` from `entries` using the filter, visibility and sort. `sizes` must
+    /// already be locked by the caller, so no lock is taken here.
+    pub fn rebuild_view(&mut self, sizes: &HashMap<PathBuf, u64>, vis: Visibility) {
         let q = self.filter.to_lowercase();
         let entries = &self.entries;
         let mut view: Vec<usize> = (0..entries.len())
-            .filter(|&i| q.is_empty() || entries[i].name.to_lowercase().contains(&q))
+            .filter(|&i| {
+                let e = &entries[i];
+                e.is_parent || (vis.shows(e) && (q.is_empty() || e.name.to_lowercase().contains(&q)))
+            })
             .collect();
         let (key, asc) = (self.sort, self.ascending);
         view.sort_by(|&a, &b| {
             let (x, y) = (&entries[a], &entries[b]);
-            // Folders always come first, whatever the sort direction.
+            // The ".." row is always first; folders come before files in every order.
+            if x.is_parent != y.is_parent {
+                return if x.is_parent { Ordering::Less } else { Ordering::Greater };
+            }
             if x.is_dir != y.is_dir {
                 return if x.is_dir { Ordering::Less } else { Ordering::Greater };
             }
@@ -263,59 +396,22 @@ pub fn list_drives() -> Vec<Entry> {
                 size: 0,
                 modified: None,
                 ext: String::new(),
+                hidden: false,
+                is_parent: false,
             })
         })
         .collect()
 }
 
+/// Whole-folder listing, used by the treemap drill-down.
 pub fn list_dir(p: &Path) -> Result<Vec<Entry>, String> {
-    let rd = fs::read_dir(p).map_err(|e| format!("{}: {e}", p.display()))?;
     let mut out = Vec::new();
-    for ent in rd.flatten() {
-        let Ok(md) = ent.metadata() else { continue };
-        let path = ent.path();
-        let mut is_dir = md.is_dir();
-        if md.file_type().is_symlink() {
-            is_dir = fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
-        }
-        let ext = if is_dir {
-            String::new()
-        } else {
-            path.extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default()
-        };
-        out.push(Entry {
-            name: ent.file_name().to_string_lossy().into_owned(),
-            path,
-            is_dir,
-            size: if is_dir { 0 } else { md.len() },
-            modified: md.modified().ok(),
-            ext,
-        });
-    }
+    scan::read_dir_fast(p, &mut |raw| {
+        out.push(make_entry(p, raw));
+        true
+    })
+    .map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(out)
-}
-
-/// Total size of everything under `root`. Symlinks are skipped to avoid loops.
-pub fn dir_size(root: &Path) -> u64 {
-    let mut total = 0;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for ent in rd.flatten() {
-            let Ok(md) = ent.metadata() else { continue };
-            if md.file_type().is_symlink() {
-                continue;
-            }
-            if md.is_dir() {
-                stack.push(ent.path());
-            } else {
-                total += md.len();
-            }
-        }
-    }
-    total
 }
 
 fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -353,14 +449,8 @@ pub fn unique_dest(dir: &Path, name: &OsStr) -> PathBuf {
         return candidate;
     }
     let p = Path::new(name);
-    let stem = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = p
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let mut k = 1;
     loop {
         let suffix = if k == 1 { " - Copy".to_string() } else { format!(" - Copy ({k})") };
@@ -392,11 +482,7 @@ pub fn fmt_size(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", UNITS[i])
-    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[i]) }
 }
 
 fn epoch_ms(t: Option<SystemTime>) -> Value {
@@ -415,7 +501,10 @@ fn entry_json(index: usize, e: &Entry, sizes: &HashMap<PathBuf, u64>) -> Value {
         "name": e.name,
         "path": e.path.display().to_string(),
         "is_dir": e.is_dir,
+        "is_parent": e.is_parent,
+        "hidden": e.hidden,
         "size": entry_size(e, sizes),
+        "size_known": !e.is_dir || sizes.contains_key(&e.path),
         "modified_ms": epoch_ms(e.modified),
         "ext": e.ext,
     })
@@ -495,12 +584,14 @@ pub struct Explorer {
     pub active: usize,
     pub clipboard: Option<(bool, Vec<PathBuf>)>,
     pub sizes: Sizes,
-    pub analyzing: Arc<AtomicUsize>,
+    pub vis: Visibility,
     pub treemap: bool,
     /// Drill-down root for the treemap; `None` shows the active tab's folder.
     pub tm_root: Option<PathBuf>,
     pub tm_entries: Vec<Entry>,
-    tm_rx: Option<mpsc::Receiver<Result<Vec<Entry>, String>>>,
+    tm_rx: Option<Receiver<Result<Vec<Entry>, String>>>,
+    /// The folder-size run in progress, if any.
+    batch: Option<Arc<Batch>>,
 }
 
 impl Default for Explorer {
@@ -516,11 +607,12 @@ impl Explorer {
             active: 0,
             clipboard: None,
             sizes: Arc::new(Mutex::new(HashMap::new())),
-            analyzing: Arc::new(AtomicUsize::new(0)),
+            vis: Visibility::default(),
             treemap: false,
             tm_root: None,
             tm_entries: Vec::new(),
             tm_rx: None,
+            batch: None,
         };
         ex.load_active();
         ex
@@ -534,12 +626,12 @@ impl Explorer {
         &mut self.tabs[self.active]
     }
 
-    fn sizes_map(&self) -> HashMap<PathBuf, u64> {
-        self.sizes.lock().unwrap().clone()
+    fn load_active(&mut self) {
+        self.active_mut().request_load(false);
     }
 
-    fn load_active(&mut self) {
-        self.active_mut().request_load();
+    fn refresh_active(&mut self) {
+        self.active_mut().request_load(true);
     }
 
     fn reset_treemap(&mut self) {
@@ -556,13 +648,15 @@ impl Explorer {
         }
     }
 
-    /// Treemap tiles as (index into `treemap_entries`, size), largest first, zero sizes skipped.
+    /// Treemap tiles as (index into `treemap_entries`, size), largest first. Hidden and
+    /// ".." items are left out, as are zero sizes.
     pub fn treemap_items(&self) -> Vec<(usize, u64)> {
         let sizes = self.sizes.lock().unwrap();
         let mut items: Vec<(usize, u64)> = self
             .treemap_entries()
             .iter()
             .enumerate()
+            .filter(|(_, e)| !e.is_parent && self.vis.shows(e))
             .filter_map(|(i, e)| {
                 let s = entry_size(e, &sizes);
                 (s > 0).then_some((i, s))
@@ -573,9 +667,14 @@ impl Explorer {
         items
     }
 
+    /// Folders still being measured.
+    pub fn analyzing(&self) -> usize {
+        self.batch.as_ref().map(|b| b.roots_left()).unwrap_or(0)
+    }
+
     /// True while anything is loading or being measured.
     pub fn is_busy(&self) -> bool {
-        self.loads_busy() || self.analyzing.load(AtomicOrd::SeqCst) > 0
+        self.loads_busy() || self.analyzing() > 0
     }
 
     /// True while a folder listing (tab or drill-down) is still loading.
@@ -583,99 +682,108 @@ impl Explorer {
         self.tabs.iter().any(|t| t.loading) || self.tm_rx.is_some()
     }
 
+    /// Starts sizing the given folders, cancelling any run still in progress.
+    /// Folders whose size is already known are skipped.
+    fn measure(&mut self, paths: Vec<PathBuf>) {
+        let todo: Vec<PathBuf> = {
+            let known = self.sizes.lock().unwrap();
+            paths.into_iter().filter(|p| !known.contains_key(p)).collect()
+        };
+        if let Some(old) = self.batch.take() {
+            old.cancel();
+        }
+        if !todo.is_empty() {
+            self.batch = Some(Batch::start(todo, self.sizes.clone()));
+        }
+    }
+
+    /// Child folders of the active tab, for sizing.
+    fn child_dirs(&self) -> Vec<PathBuf> {
+        self.active_tab()
+            .entries
+            .iter()
+            .filter(|e| e.is_dir && !e.is_parent)
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
     /// Applies finished background work. Call before reading state.
     pub fn poll(&mut self) {
-        let sizes = self.sizes_map();
-        for t in &mut self.tabs {
-            if t.poll() {
-                t.rebuild_view(&sizes);
+        let mut auto_measure = None;
+        let mut rebuild = Vec::new();
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            let (changed, finished) = t.poll();
+            if changed {
+                rebuild.push(i);
+            }
+            if finished && i == self.active {
+                auto_measure = Some(());
+            }
+        }
+        if !rebuild.is_empty() {
+            let sizes = self.sizes.lock().unwrap();
+            for i in rebuild {
+                let t = &mut self.tabs[i];
+                t.rebuild_view(&sizes, self.vis);
                 if let Some(p) = t.pending_select.take() {
-                    t.selected = BTreeSet::from([p.clone()]);
                     t.focus = t.view.iter().position(|&ei| t.entries[ei].path == p);
                     t.anchor = t.focus;
+                    t.selected = BTreeSet::from([p]);
                 }
                 let present: HashSet<&PathBuf> = t.entries.iter().map(|e| &e.path).collect();
-                let kept: BTreeSet<PathBuf> =
-                    t.selected.iter().filter(|p| present.contains(p)).cloned().collect();
+                let kept: BTreeSet<PathBuf> = t.selected.iter().filter(|p| present.contains(p)).cloned().collect();
                 t.selected = kept;
             }
         }
+        if auto_measure.is_some() {
+            // Size the folders of the folder just shown, so sizes fill in on their own.
+            let children = self.child_dirs();
+            self.measure(children);
+        }
         match self.tm_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(Ok(entries))) => {
-                self.measure_unknown(&entries);
                 self.tm_entries = entries;
                 self.tm_rx = None;
+                let children: Vec<PathBuf> = self.tm_entries.iter().filter(|e| e.is_dir).map(|e| e.path.clone()).collect();
+                self.measure(children);
             }
             Some(Ok(Err(e))) => {
                 // Drill target unreadable: fall back to the tab's folder and report it.
                 self.tm_root = None;
                 self.tm_rx = None;
-                self.last_error_hint(e);
+                self.active_mut().error = Some(e);
             }
-            Some(Err(mpsc::TryRecvError::Disconnected)) => self.tm_rx = None,
+            Some(Err(TryRecvError::Disconnected)) => self.tm_rx = None,
             _ => {}
         }
-        // Keep the size column current while folders are being measured.
-        if self.analyzing.load(AtomicOrd::SeqCst) > 0 {
-            self.rebuild_active_view();
+        if self.analyzing() > 0 && self.active_tab().sort == SortKey::Size {
+            // Only size-sorted lists need re-sorting as sizes arrive.
+            let sizes = self.sizes.lock().unwrap();
+            let (vis, active) = (self.vis, self.active);
+            self.tabs[active].rebuild_view(&sizes, vis);
         }
     }
 
-    fn last_error_hint(&mut self, e: String) {
-        // Surface through the active tab's error so both UI and MCP can see it.
-        self.active_mut().error = Some(e);
-    }
-
-    fn rebuild_active_view(&mut self) {
-        let sizes = self.sizes_map();
-        self.active_mut().rebuild_view(&sizes);
-    }
-
-    fn measure_unknown(&self, entries: &[Entry]) {
-        let known = self.sizes.lock().unwrap();
-        let children: Vec<PathBuf> = entries
-            .iter()
-            .filter(|e| e.is_dir && !known.contains_key(&e.path))
-            .map(|e| e.path.clone())
-            .collect();
-        drop(known);
-        self.analyze_paths(children);
-    }
-
-    /// Measures the given folders in parallel worker threads.
-    fn analyze_paths(&self, children: Vec<PathBuf>) {
-        let n = children.len();
-        if n == 0 {
-            return;
-        }
-        self.analyzing.fetch_add(n, AtomicOrd::SeqCst);
-        let queue = Arc::new(Mutex::new(children));
-        let workers = std::thread::available_parallelism()
-            .map(|c| c.get())
-            .unwrap_or(4)
-            .min(n);
-        for _ in 0..workers {
-            let queue = queue.clone();
-            let sizes = self.sizes.clone();
-            let analyzing = self.analyzing.clone();
-            std::thread::spawn(move || loop {
-                let job = queue.lock().unwrap().pop();
-                let Some(path) = job else { break };
-                let total = dir_size(&path);
-                sizes.lock().unwrap().insert(path, total);
-                analyzing.fetch_sub(1, AtomicOrd::SeqCst);
-            });
+    /// Rebuilds every tab's view (after visibility changes).
+    fn rebuild_all(&mut self) {
+        let sizes = self.sizes.lock().unwrap();
+        let vis = self.vis;
+        for t in &mut self.tabs {
+            t.rebuild_view(&sizes, vis);
         }
     }
 
     /// Paths the file commands act on: the selection, else the focused row.
+    /// The ".." row is never a target.
     pub fn targets(&self) -> Vec<PathBuf> {
         let t = self.active_tab();
+        let real = |ei: usize| !t.entries[ei].is_parent;
         if !t.selected.is_empty() {
-            return t.selected.iter().cloned().collect();
+            return t.selected.iter().filter(|p| t.entries.iter().any(|e| &e.path == *p && !e.is_parent)).cloned().collect();
         }
         t.focus
             .and_then(|vi| t.view.get(vi))
+            .filter(|&&ei| real(ei))
             .map(|&ei| vec![t.entries[ei].path.clone()])
             .unwrap_or_default()
     }
@@ -719,9 +827,7 @@ impl Explorer {
                 };
                 return self.apply(Action::Navigate(target));
             }
-            Action::Refresh => {
-                self.active_mut().request_load();
-            }
+            Action::Refresh => self.refresh_active(),
             Action::NewTab => {
                 let loc = self.active_tab().cur().clone();
                 self.tabs.push(Tab::new(loc));
@@ -806,7 +912,12 @@ impl Explorer {
             }
             Action::SelectAll => {
                 let t = self.active_mut();
-                let all: BTreeSet<PathBuf> = t.view.iter().map(|&i| t.entries[i].path.clone()).collect();
+                let all: BTreeSet<PathBuf> = t
+                    .view
+                    .iter()
+                    .filter(|&&i| !t.entries[i].is_parent)
+                    .map(|&i| t.entries[i].path.clone())
+                    .collect();
                 t.selected = all;
             }
             Action::Sort(k) => {
@@ -817,39 +928,37 @@ impl Explorer {
                     t.sort = k;
                     t.ascending = true;
                 }
-                self.rebuild_active_view();
+                self.rebuild_active();
             }
             Action::SetSort { key, ascending } => {
                 let t = self.active_mut();
                 t.sort = key;
                 t.ascending = ascending;
-                self.rebuild_active_view();
+                self.rebuild_active();
             }
             Action::SetFilter(text) => {
                 let t = self.active_mut();
                 t.filter = text;
                 t.focus = None;
-                self.rebuild_active_view();
+                self.rebuild_active();
+            }
+            Action::SetVisibility(vis) => {
+                self.vis = vis;
+                self.rebuild_all();
             }
             Action::SetView(treemap) => {
                 self.treemap = treemap;
                 if treemap {
-                    let entries = self.active_tab().entries.clone();
-                    self.measure_unknown(&entries);
+                    let children = self.child_dirs();
+                    self.measure(children);
                 }
             }
             Action::Analyze => {
-                let t = self.active_tab();
-                if t.cur().is_none() {
+                if self.active_tab().cur().is_none() {
                     return Err("open a folder first".into());
                 }
-                let children: Vec<PathBuf> = t
-                    .entries
-                    .iter()
-                    .filter(|e| e.is_dir)
-                    .map(|e| e.path.clone())
-                    .collect();
-                self.analyze_paths(children);
+                let children = self.child_dirs();
+                self.measure(children);
             }
             Action::DrillDown(p) => {
                 self.tm_root = Some(p.clone());
@@ -884,7 +993,7 @@ impl Explorer {
                 let p = dir.join(name.trim());
                 fs::create_dir(&p).map_err(|e| e.to_string())?;
                 self.active_mut().pending_select = Some(p);
-                self.load_active();
+                self.refresh_active();
             }
             Action::NewFile(name) => {
                 let dir = self.current_dir()?;
@@ -898,7 +1007,7 @@ impl Explorer {
                     .open(&p)
                     .map_err(|e| e.to_string())?;
                 self.active_mut().pending_select = Some(p);
-                self.load_active();
+                self.refresh_active();
             }
             Action::Rename { path, name } => {
                 if !valid_name(&name) {
@@ -910,10 +1019,16 @@ impl Explorer {
                 }
                 fs::rename(&path, &new).map_err(|e| e.to_string())?;
                 self.active_mut().pending_select = Some(new);
-                self.load_active();
+                self.refresh_active();
             }
         }
         Ok(())
+    }
+
+    fn rebuild_active(&mut self) {
+        let sizes = self.sizes.lock().unwrap();
+        let vis = self.vis;
+        self.tabs[self.active].rebuild_view(&sizes, vis);
     }
 
     fn set_clipboard(&mut self, is_cut: bool, paths: Vec<PathBuf>) -> Result<(), String> {
@@ -948,7 +1063,7 @@ impl Explorer {
         if is_cut {
             self.clipboard = None;
         }
-        self.load_active();
+        self.refresh_active();
         join_errors(errors)
     }
 
@@ -963,13 +1078,18 @@ impl Explorer {
             }
         }
         self.active_mut().selected.clear();
-        self.load_active();
+        self.refresh_active();
         join_errors(errors)
+    }
+
+    /// Bench helper for the MCP `bench_scan` tool.
+    pub fn benchmark(&self, path: &Path) -> Value {
+        scan::benchmark(path, self.sizes.clone())
     }
 
     /// State snapshot for the UI tests and the MCP server.
     pub fn state_json(&self) -> Value {
-        let sizes = self.sizes_map();
+        let sizes = self.sizes.lock().unwrap();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -1001,6 +1121,13 @@ impl Explorer {
             .map(|(vi, &ei)| entry_json(vi, &t.entries[ei], &sizes))
             .collect();
         let selected: Vec<String> = t.selected.iter().map(|p| p.display().to_string()).collect();
+        let clipboard = self.clipboard.as_ref().map(|(cut, paths)| {
+            json!({
+                "mode": if *cut { "cut" } else { "copy" },
+                "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            })
+        });
+        drop(sizes);
         json!({
             "active_tab": self.active,
             "tabs": tabs,
@@ -1010,13 +1137,12 @@ impl Explorer {
             "items_truncated": t.view.len() > STATE_ITEM_CAP,
             "selected": selected,
             "focus": t.focus,
+            "show_hidden": self.vis.hidden,
+            "show_dotfiles": self.vis.dot,
             "view": if self.treemap { "treemap" } else { "list" },
             "treemap_root": self.tm_root.as_ref().map(|p| p.display().to_string()),
-            "clipboard": self.clipboard.as_ref().map(|(cut, paths)| json!({
-                "mode": if *cut { "cut" } else { "copy" },
-                "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            })),
-            "analyzing": self.analyzing.load(AtomicOrd::SeqCst),
+            "clipboard": clipboard,
+            "analyzing": self.analyzing(),
             "busy": self.is_busy(),
         })
     }
@@ -1046,5 +1172,24 @@ mod tests {
             assert!(r.x >= -0.01 && r.y >= -0.01);
             assert!(r.x + r.w <= 640.01 && r.y + r.h <= 400.01, "{r:?} outside bounds");
         }
+    }
+
+    #[test]
+    fn visibility_hides_dotfiles_and_hidden_attr() {
+        let mk = |name: &str, hidden: bool| Entry {
+            name: name.into(),
+            path: PathBuf::from(name),
+            is_dir: true,
+            size: 0,
+            modified: None,
+            ext: String::new(),
+            hidden,
+            is_parent: false,
+        };
+        let off = Visibility::default();
+        assert!(!off.shows(&mk(".git", false)));
+        assert!(!off.shows(&mk("sys", true)));
+        assert!(Visibility { hidden: false, dot: true }.shows(&mk(".git", false)));
+        assert!(Visibility { hidden: true, dot: false }.shows(&mk("sys", true)));
     }
 }

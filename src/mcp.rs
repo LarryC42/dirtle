@@ -2,6 +2,7 @@
 //! `Explorer` the GUI shows, so `--show` mirrors every change made over MCP.
 //! Protocol messages go to stdout only; diagnostics must go to stderr.
 
+use crate::scan;
 use crate::explorer::{self, Action, Explorer, Rect2, SortKey};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -177,8 +178,13 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         }
         "dir_size" => {
             let p = PathBuf::from(str_arg(a, "path")?);
-            let bytes = explorer::dir_size(&p);
+            let bytes = scan::dir_size_serial(&p);
             Ok(json!({"path": p.display().to_string(), "bytes": bytes, "human": explorer::fmt_size(bytes)}))
+        }
+        "bench_scan" => {
+            let p = PathBuf::from(str_arg(a, "path")?);
+            let e = ex.lock().unwrap();
+            Ok(e.benchmark(&p))
         }
         "treemap_layout" => {
             let (w, h) = (
@@ -247,6 +253,10 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
             act(ex, Action::SetSort { key, ascending })
         }
         "set_filter" => act(ex, Action::SetFilter(str_arg(a, "text")?)),
+        "set_visibility" => {
+            let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
+            act(ex, Action::SetVisibility(explorer::Visibility { hidden: flag("hidden"), dot: flag("dot") }))
+        }
         "set_view" => match str_arg(a, "mode")?.as_str() {
             "treemap" => act(ex, Action::SetView(true)),
             "list" => act(ex, Action::SetView(false)),
@@ -313,6 +323,7 @@ fn tool_defs() -> Vec<Value> {
             json!({"timeout_ms": n("max wait in ms (default 10000)")}), &[]),
         tool("list_dir", "List a folder directly, without changing any tab.", json!({"path": s("folder path")}), &["path"]),
         tool("dir_size", "Recursive size of a folder in bytes.", json!({"path": s("folder path")}), &["path"]),
+        tool("bench_scan", "Time the listing and tree-sizing methods on a folder (serial vs parallel).", json!({"path": s("folder path")}), &["path"]),
         tool("treemap_layout", "Treemap tiles for the current treemap view in a width x height box (pure computation).",
             json!({"width": n("box width"), "height": n("box height")}), &[]),
 
@@ -335,6 +346,8 @@ fn tool_defs() -> Vec<Value> {
             json!({"key": s("name | modified | type | size"), "ascending": b("default true")}), &["key"]),
         tool("set_filter", "Filter visible items by substring (empty clears).", json!({"text": s("filter text")}), &["text"]),
         tool("set_view", "Switch between the list and the treemap.", json!({"mode": s("list | treemap")}), &["mode"]),
+        tool("set_visibility", "Show hidden (Windows attribute) and/or dot-named items such as .git.",
+            json!({"hidden": {"type": "boolean", "description": "show items with the hidden attribute"}, "dot": {"type": "boolean", "description": "show names starting with '.'"}}), &[]),
 
         tool("open", "Open a folder (navigates) or a file (default app).", json!({"path": s("path")}), &["path"]),
         tool("new_folder", "Create a folder in the current folder.", json!({"name": s("folder name")}), &["name"]),

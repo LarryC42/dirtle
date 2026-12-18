@@ -1124,6 +1124,7 @@ dependencies = [
  "egui_extras",
  "serde_json",
  "trash",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
