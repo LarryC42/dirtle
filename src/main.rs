@@ -21,6 +21,7 @@
 mod about;
 mod explorer;
 mod help;
+mod icons;
 mod navs;
 mod rules;
 mod mcp;

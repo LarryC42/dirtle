@@ -2,12 +2,13 @@
 
 use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, ViewMode, Visibility};
 use crate::about::{self, AboutEvent};
+use crate::icons::{self, Icon, draw_icon, draw_nav_icon};
 use crate::help::Help;
 use crate::theme;
 use crate::thumbs::Thumbs;
 use kit_shell::radial::{self, Outcome};
 use kit_shell::titlebar::{command_for, WindowAction};
-use crate::navs::{Nav, NavIcon, NavStore};
+use crate::navs::{Nav, NavStore};
 use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -232,221 +233,45 @@ fn hsv(h: f32, s: f32, v: f32) -> egui::Color32 {
     egui::Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
-/// Icons drawn with the painter, so they stay crisp at any scale and need no font.
-#[derive(Clone, Copy)]
-enum Icon {
-    Back,
-    Forward,
-    Up,
-    Refresh,
-    Plus,
-    Close,
-    NewItem,
-    Cut,
-    Copy,
-    Paste,
-    Rename,
-    Trash,
-    Eye,
-    List,
-    Treemap,
-    Preview,
-    Sidebar,
-    Grid,
-    Minimise,
-    Maximise,
-    Restore,
-    Launch,
-    Info,
-    Help,
-}
-
-fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
-    let pt = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
-    let st = egui::Stroke::new(1.3, color);
-    let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], st);
-    let rect = |a: (f32, f32), b: (f32, f32)| {
-        p.rect_stroke(egui::Rect::from_min_max(pt(a.0, a.1), pt(b.0, b.1)), 1.0, st, egui::StrokeKind::Inside)
-    };
-    match icon {
-        Icon::Back => {
-            line((0.85, 0.5), (0.15, 0.5));
-            line((0.15, 0.5), (0.45, 0.2));
-            line((0.15, 0.5), (0.45, 0.8));
-        }
-        Icon::Forward => {
-            line((0.15, 0.5), (0.85, 0.5));
-            line((0.85, 0.5), (0.55, 0.2));
-            line((0.85, 0.5), (0.55, 0.8));
-        }
-        Icon::Up => {
-            line((0.5, 0.85), (0.5, 0.15));
-            line((0.5, 0.15), (0.2, 0.45));
-            line((0.5, 0.15), (0.8, 0.45));
-        }
-        Icon::Refresh => {
-            let n = 24;
-            let pts: Vec<egui::Pos2> = (0..=n)
-                .map(|i| {
-                    let a = (-60.0 + 290.0 * i as f32 / n as f32).to_radians();
-                    pt(0.5 + 0.34 * a.cos(), 0.5 + 0.34 * a.sin())
-                })
-                .collect();
-            let tip = pts[n];
-            let dir = (pts[n - 1] - tip).normalized();
-            p.add(egui::Shape::line(pts, st));
-            // Arrowhead: two short strokes rotated about +/-37 degrees from the tangent.
-            let len = r.width() * 0.24;
-            for s in [-1.0f32, 1.0] {
-                let rot = egui::vec2(dir.x * 0.8 - s * dir.y * 0.6, dir.y * 0.8 + s * dir.x * 0.6);
-                p.line_segment([tip, tip + rot * len], st);
-            }
-        }
-        Icon::Plus => {
-            line((0.5, 0.18), (0.5, 0.82));
-            line((0.18, 0.5), (0.82, 0.5));
-        }
-        Icon::Close => {
-            line((0.2, 0.2), (0.8, 0.8));
-            line((0.8, 0.2), (0.2, 0.8));
-        }
-        Icon::NewItem => {
-            p.circle_stroke(pt(0.5, 0.5), r.width() * 0.45, st);
-            line((0.5, 0.28), (0.5, 0.72));
-            line((0.28, 0.5), (0.72, 0.5));
-        }
-        Icon::Cut => {
-            let rad = r.width() * 0.13;
-            p.circle_stroke(pt(0.3, 0.72), rad, st);
-            p.circle_stroke(pt(0.7, 0.72), rad, st);
-            line((0.37, 0.62), (0.7, 0.18));
-            line((0.63, 0.62), (0.3, 0.18));
-        }
-        Icon::Copy => {
-            rect((0.15, 0.15), (0.62, 0.62));
-            rect((0.38, 0.38), (0.85, 0.85));
-        }
-        Icon::Paste => {
-            rect((0.2, 0.22), (0.8, 0.88));
-            p.rect_filled(egui::Rect::from_min_max(pt(0.36, 0.1), pt(0.64, 0.28)), 1.0, color);
-        }
-        Icon::Rename => {
-            let thick = egui::Stroke::new(2.2, color);
-            p.line_segment([pt(0.2, 0.8), pt(0.7, 0.3)], thick);
-            p.line_segment([pt(0.7, 0.3), pt(0.84, 0.16)], thick);
-            line((0.14, 0.9), (0.3, 0.84));
-        }
-        Icon::Trash => {
-            line((0.15, 0.26), (0.85, 0.26));
-            line((0.4, 0.26), (0.4, 0.13));
-            line((0.4, 0.13), (0.6, 0.13));
-            line((0.6, 0.13), (0.6, 0.26));
-            rect((0.25, 0.3), (0.75, 0.88));
-            line((0.42, 0.42), (0.42, 0.76));
-            line((0.58, 0.42), (0.58, 0.76));
-        }
-        Icon::Eye => {
-            let curve = |sign: f32| -> Vec<egui::Pos2> {
-                (0..=12)
-                    .map(|i| {
-                        let t = i as f32 / 12.0;
-                        pt(0.1 + 0.8 * t, 0.5 - sign * 0.3 * (std::f32::consts::PI * t).sin())
-                    })
-                    .collect()
-            };
-            p.add(egui::Shape::line(curve(1.0), st));
-            p.add(egui::Shape::line(curve(-1.0), st));
-            p.circle_filled(pt(0.5, 0.5), r.width() * 0.13, color);
-        }
-        Icon::List => {
-            for y in [0.25, 0.5, 0.75] {
-                p.circle_filled(pt(0.16, y), r.width() * 0.06, color);
-                line((0.34, y), (0.86, y));
-            }
-        }
-        Icon::Preview => {
-            rect((0.12, 0.18), (0.88, 0.82));
-            p.add(egui::Shape::line(
-                [(0.2, 0.72), (0.42, 0.45), (0.56, 0.6), (0.66, 0.5), (0.8, 0.72)].map(|(x, y)| pt(x, y)).to_vec(),
-                st,
-            ));
-        }
-        Icon::Minimise => {
-            line((0.2, 0.5), (0.8, 0.5));
-        }
-        Icon::Maximise => {
-            rect((0.2, 0.2), (0.8, 0.8));
-        }
-        Icon::Restore => {
-            rect((0.3, 0.2), (0.8, 0.7));
-            rect((0.2, 0.3), (0.7, 0.8));
-        }
-        Icon::Launch => {
-            rect((0.14, 0.3), (0.7, 0.86));
-            line((0.4, 0.6), (0.88, 0.12));
-            line((0.5, 0.12), (0.88, 0.12));
-            line((0.88, 0.12), (0.88, 0.5));
-        }
-        Icon::Help => {
-            p.text(r.center(), Align2::CENTER_CENTER, "?", egui::FontId::proportional(r.height() * 1.05), color);
-        }
-        Icon::Info => {
-            line((0.5, 0.42), (0.5, 0.84));
-            p.circle_filled(r.min + egui::vec2(0.5 * r.width(), 0.2 * r.height()), 1.5, color);
-        }
-        Icon::Grid => {
-            for (x, y) in [(0.12, 0.12), (0.56, 0.12), (0.12, 0.56), (0.56, 0.56)] {
-                rect((x, y), (x + 0.32, y + 0.32));
-            }
-        }
-        Icon::Sidebar => {
-            rect((0.12, 0.18), (0.88, 0.82));
-            line((0.38, 0.18), (0.38, 0.82));
-        }
-        Icon::Treemap => {
-            rect((0.15, 0.15), (0.55, 0.55));
-            rect((0.6, 0.15), (0.85, 0.5));
-            rect((0.6, 0.55), (0.85, 0.85));
-            rect((0.15, 0.6), (0.55, 0.85));
+/// A window control, drawn as Windows draws its own: `rect` is the whole button, flush with the
+/// window's edge, and Close turns red under the pointer.
+fn window_button(ui: &mut egui::Ui, rect: egui::Rect, icon: Icon, tip: &str, danger: bool) -> egui::Response {
+    let resp = ui.interact(rect, ui.scope_id().with(("window button", tip)), egui::Sense::click());
+    let visuals = ui.visuals();
+    let mut color = visuals.text_color();
+    // The title bar's own clip stops short of the window's edge; these buttons reach it.
+    let p = ui.painter().with_clip_rect(rect);
+    if resp.is_pointer_button_down_on() || resp.hovered() {
+        if danger {
+            let red = if resp.is_pointer_button_down_on() { egui::Color32::from_rgb(148, 20, 28) } else { egui::Color32::from_rgb(196, 43, 28) };
+            p.rect_filled(rect, 0.0, red);
+            color = egui::Color32::WHITE;
+        } else {
+            p.rect_filled(rect, 0.0, egui::Color32::from_white_alpha(if resp.is_pointer_button_down_on() { 14 } else { 22 }));
         }
     }
+    icons::window_glyph(&p, egui::Rect::from_center_size(rect.center(), egui::vec2(10.0, 10.0)), icon, color);
+    resp.on_hover_text(tip)
 }
 
 /// A drawn icon button with a rich tooltip: the name in bold and its shortcut underneath.
 /// Disabled buttons stay hoverable so the tooltip still explains them.
-/// A window control: 46 points wide. Close turns red on hover, as Windows' own does.
-fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str, danger: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 28.0), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.visuals();
-        let mut color = visuals.text_color();
-        let p = ui.painter();
-        if resp.hovered() {
-            if danger {
-                p.rect_filled(rect, 0.0, egui::Color32::from_rgb(196, 43, 28));
-                color = egui::Color32::WHITE;
-            } else {
-                p.rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
-            }
-        }
-        draw_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(10.0, 10.0)), icon, color);
-    }
-    resp.on_hover_text(tip)
-}
-
 fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bool, active: bool) -> egui::Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 26.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 28.0), sense);
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+            p.rect_filled(rect, 6.0, visuals.selection.bg_fill);
+            p.rect_stroke(rect, 6.0, egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside);
         } else if enabled && resp.hovered() {
-            p.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+            p.rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
         }
-        let color = if enabled { visuals.text_color() } else { visuals.weak_text_color() };
-        draw_icon(p, rect.shrink(5.0), icon, color);
+        let color = if enabled { visuals.text_color() } else { visuals.weak_text_color().gamma_multiply(0.9) };
+        // The art lifts a little under the pointer.
+        let size = if enabled && resp.hovered() && !resp.is_pointer_button_down_on() { 21.0 } else { 20.0 };
+        draw_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(size, size)), icon, color, enabled);
     }
     resp.on_hover_ui(|ui| {
         ui.strong(tip);
@@ -490,78 +315,9 @@ fn list_move(ctx: &egui::Context, base: isize, len: usize, cols: usize) -> Optio
     })
 }
 
-/// Draws a quick-nav icon in `r`, in the same line-art style as the toolbar icons.
-fn draw_nav_icon(p: &egui::Painter, r: egui::Rect, kind: NavIcon, color: egui::Color32) {
-    let pt = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
-    let st = egui::Stroke::new(1.3, color);
-    let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], st);
-    let rect = |a: (f32, f32), b: (f32, f32)| {
-        p.rect_stroke(egui::Rect::from_min_max(pt(a.0, a.1), pt(b.0, b.1)), 1.0, st, egui::StrokeKind::Inside)
-    };
-    match kind {
-        NavIcon::Folder => {
-            p.rect_filled(egui::Rect::from_min_max(pt(0.05, 0.22), pt(0.42, 0.36)), 2.0, color);
-            p.rect_filled(egui::Rect::from_min_max(pt(0.05, 0.3), pt(0.95, 0.85)), 2.0, color);
-        }
-        NavIcon::Computer => {
-            rect((0.1, 0.15), (0.9, 0.7));
-            line((0.5, 0.7), (0.5, 0.85));
-            line((0.3, 0.88), (0.7, 0.88));
-        }
-        NavIcon::Desktop => {
-            rect((0.08, 0.12), (0.92, 0.72));
-            line((0.08, 0.56), (0.92, 0.56));
-            line((0.3, 0.86), (0.7, 0.86));
-        }
-        NavIcon::Home => {
-            line((0.08, 0.5), (0.5, 0.12));
-            line((0.5, 0.12), (0.92, 0.5));
-            rect((0.22, 0.5), (0.78, 0.9));
-        }
-        NavIcon::Documents => {
-            rect((0.2, 0.08), (0.8, 0.92));
-            line((0.33, 0.35), (0.67, 0.35));
-            line((0.33, 0.5), (0.67, 0.5));
-            line((0.33, 0.65), (0.67, 0.65));
-        }
-        NavIcon::Downloads => {
-            line((0.5, 0.1), (0.5, 0.62));
-            line((0.3, 0.45), (0.5, 0.65));
-            line((0.7, 0.45), (0.5, 0.65));
-            line((0.12, 0.7), (0.12, 0.9));
-            line((0.88, 0.7), (0.88, 0.9));
-            line((0.12, 0.9), (0.88, 0.9));
-        }
-        NavIcon::Pictures => {
-            rect((0.08, 0.15), (0.92, 0.85));
-            line((0.2, 0.72), (0.42, 0.45));
-            line((0.42, 0.45), (0.56, 0.6));
-            line((0.56, 0.6), (0.8, 0.4));
-        }
-        NavIcon::Music => {
-            p.circle_filled(pt(0.3, 0.75), r.width() * 0.14, color);
-            line((0.44, 0.75), (0.44, 0.15));
-            line((0.44, 0.15), (0.78, 0.25));
-        }
-        NavIcon::Videos => {
-            rect((0.08, 0.2), (0.92, 0.8));
-            p.add(egui::Shape::convex_polygon(
-                vec![pt(0.42, 0.35), pt(0.42, 0.65), pt(0.66, 0.5)],
-                color,
-                egui::Stroke::NONE,
-            ));
-        }
-        NavIcon::Drive => {
-            rect((0.08, 0.25), (0.92, 0.75));
-            p.circle_filled(pt(0.75, 0.6), r.width() * 0.06, color);
-            line((0.2, 0.6), (0.55, 0.6));
-        }
-    }
-}
-
 /// One quick-nav row: icon, then name. Highlighted when it has the focus.
 fn nav_row(ui: &mut egui::Ui, nav: &Nav, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
         let p = ui.painter();
@@ -571,10 +327,10 @@ fn nav_row(ui: &mut egui::Ui, nav: &Nav, selected: bool) -> egui::Response {
             p.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
         }
         let color = visuals.text_color();
-        let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 12.0, rect.center().y), egui::vec2(16.0, 16.0));
+        let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 13.0, rect.center().y), egui::vec2(18.0, 18.0));
         draw_nav_icon(p, icon, nav.icon, color);
         p.text(
-            egui::pos2(rect.left() + 28.0, rect.center().y),
+            egui::pos2(rect.left() + 30.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             &nav.name,
             egui::FontId::proportional(14.0),
@@ -803,7 +559,7 @@ fn row_icon(ui: &mut egui::Ui, e: &explorer::Entry, thumbs: &mut Thumbs) {
     const SIDE: f32 = 18.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(SIDE, SIDE), egui::Sense::hover());
     if e.is_parent {
-        draw_icon(ui.painter(), rect.shrink(2.0), Icon::Up, theme::ACCENT_LIGHT);
+        draw_icon(ui.painter(), rect.shrink(1.0), Icon::Up, theme::ACCENT_LIGHT, true);
         return;
     }
     let is_image = !e.is_dir && IMAGE_EXTS.contains(&e.ext.as_str());
@@ -1469,7 +1225,12 @@ impl eframe::App for Gui {
                 if icon_button(ui, Icon::Info, "About Dirtle", "", true, self.about).clicked() {
                     self.about = !self.about;
                 }
-                let drag_w = (ui.available_width() - 3.0 * (46.0 + ui.spacing().item_spacing.x)).max(0.0);
+                // The window buttons reach the window's top and right edges, past the bar's margin.
+                const BUTTON_W: f32 = 46.0;
+                let right = ui.max_rect().right() + 8.0;
+                let top = ui.max_rect().top() - 5.0;
+                let reserve = 3.0 * BUTTON_W - 8.0;
+                let drag_w = (ui.available_width() - reserve - ui.spacing().item_spacing.x).max(0.0);
                 let (_, drag) = ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::click_and_drag());
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::StartDrag, maximised));
@@ -1477,14 +1238,18 @@ impl eframe::App for Gui {
                 if drag.double_clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Toggle, maximised));
                 }
-                if window_button(ui, Icon::Minimise, "Minimise", false).clicked() {
+                ui.allocate_exact_size(egui::vec2(reserve, 28.0), egui::Sense::hover());
+                let slot = |n: f32| {
+                    egui::Rect::from_min_size(egui::pos2(right - n * BUTTON_W, top), egui::vec2(BUTTON_W, 28.0 + 10.0))
+                };
+                if window_button(ui, slot(3.0), Icon::Minimise, "Minimise", false).clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Minimise, maximised));
                 }
                 let (max_icon, max_tip) = if maximised { (Icon::Restore, "Restore") } else { (Icon::Maximise, "Maximise") };
-                if window_button(ui, max_icon, max_tip, false).clicked() {
+                if window_button(ui, slot(2.0), max_icon, max_tip, false).clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Toggle, maximised));
                 }
-                if window_button(ui, Icon::Close, "Close window", true).clicked() {
+                if window_button(ui, slot(1.0), Icon::Close, "Close", true).clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Close, maximised));
                 }
             });
@@ -1814,7 +1579,9 @@ impl eframe::App for Gui {
                 radial::Item::new(Icon::NewItem, "New folder or file", DialCmd::New),
             ];
             match radial::show(&ctx, at, None, items, Vec::new(), Vec::new(), |p, icon, r, c| {
-                draw_icon(p, r, *icon, c)
+                // The dial hands a dim colour to a choice that cannot be used now.
+                let usable = c.r() as u16 + c.g() as u16 + c.b() as u16 > 560;
+                draw_icon(p, r, *icon, c, usable)
             }) {
                 Some(Outcome::Picked(cmd)) => {
                     self.radial = None;
