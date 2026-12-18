@@ -21,7 +21,6 @@ enum Prompt {
 pub struct Gui {
     ex: Arc<Mutex<Explorer>>,
     prompt: Prompt,
-    address: String,
     filter_edit: String,
     /// Set by keyboard moves so the table scrolls the focused row into view.
     scroll_to_focus: bool,
@@ -43,17 +42,12 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
             Ok(Box::new(Gui {
                 ex,
                 prompt: Prompt::None,
-                address: String::new(),
                 filter_edit: String::new(),
                 scroll_to_focus: false,
                 toast: None,
             }))
         }),
     )
-}
-
-fn address_id() -> egui::Id {
-    egui::Id::unique("address-bar")
 }
 
 fn filter_id() -> egui::Id {
@@ -99,6 +93,162 @@ fn hsv(h: f32, s: f32, v: f32) -> egui::Color32 {
         _ => (v, p, q),
     };
     egui::Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+/// Icons drawn with the painter, so they stay crisp at any scale and need no font.
+#[derive(Clone, Copy)]
+enum Icon {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    Plus,
+    Close,
+    NewItem,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Trash,
+    Eye,
+    List,
+    Treemap,
+}
+
+fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
+    let pt = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
+    let st = egui::Stroke::new(1.6, color);
+    let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], st);
+    let rect = |a: (f32, f32), b: (f32, f32)| {
+        p.rect_stroke(egui::Rect::from_min_max(pt(a.0, a.1), pt(b.0, b.1)), 1.0, st, egui::StrokeKind::Inside)
+    };
+    match icon {
+        Icon::Back => {
+            line((0.85, 0.5), (0.15, 0.5));
+            line((0.15, 0.5), (0.45, 0.2));
+            line((0.15, 0.5), (0.45, 0.8));
+        }
+        Icon::Forward => {
+            line((0.15, 0.5), (0.85, 0.5));
+            line((0.85, 0.5), (0.55, 0.2));
+            line((0.85, 0.5), (0.55, 0.8));
+        }
+        Icon::Up => {
+            line((0.5, 0.85), (0.5, 0.15));
+            line((0.5, 0.15), (0.2, 0.45));
+            line((0.5, 0.15), (0.8, 0.45));
+        }
+        Icon::Refresh => {
+            let n = 24;
+            let pts: Vec<egui::Pos2> = (0..=n)
+                .map(|i| {
+                    let a = (-60.0 + 290.0 * i as f32 / n as f32).to_radians();
+                    pt(0.5 + 0.34 * a.cos(), 0.5 + 0.34 * a.sin())
+                })
+                .collect();
+            let tip = pts[n];
+            let dir = (pts[n - 1] - tip).normalized();
+            p.add(egui::Shape::line(pts, st));
+            // Arrowhead: two short strokes rotated about +/-37 degrees from the tangent.
+            let len = r.width() * 0.24;
+            for s in [-1.0f32, 1.0] {
+                let rot = egui::vec2(dir.x * 0.8 - s * dir.y * 0.6, dir.y * 0.8 + s * dir.x * 0.6);
+                p.line_segment([tip, tip + rot * len], st);
+            }
+        }
+        Icon::Plus => {
+            line((0.5, 0.18), (0.5, 0.82));
+            line((0.18, 0.5), (0.82, 0.5));
+        }
+        Icon::Close => {
+            line((0.2, 0.2), (0.8, 0.8));
+            line((0.8, 0.2), (0.2, 0.8));
+        }
+        Icon::NewItem => {
+            p.circle_stroke(pt(0.5, 0.5), r.width() * 0.45, st);
+            line((0.5, 0.28), (0.5, 0.72));
+            line((0.28, 0.5), (0.72, 0.5));
+        }
+        Icon::Cut => {
+            let rad = r.width() * 0.13;
+            p.circle_stroke(pt(0.3, 0.72), rad, st);
+            p.circle_stroke(pt(0.7, 0.72), rad, st);
+            line((0.37, 0.62), (0.7, 0.18));
+            line((0.63, 0.62), (0.3, 0.18));
+        }
+        Icon::Copy => {
+            rect((0.15, 0.15), (0.62, 0.62));
+            rect((0.38, 0.38), (0.85, 0.85));
+        }
+        Icon::Paste => {
+            rect((0.2, 0.22), (0.8, 0.88));
+            p.rect_filled(egui::Rect::from_min_max(pt(0.36, 0.1), pt(0.64, 0.28)), 1.0, color);
+        }
+        Icon::Rename => {
+            let thick = egui::Stroke::new(2.2, color);
+            p.line_segment([pt(0.2, 0.8), pt(0.7, 0.3)], thick);
+            p.line_segment([pt(0.7, 0.3), pt(0.84, 0.16)], thick);
+            line((0.14, 0.9), (0.3, 0.84));
+        }
+        Icon::Trash => {
+            line((0.15, 0.26), (0.85, 0.26));
+            line((0.4, 0.26), (0.4, 0.13));
+            line((0.4, 0.13), (0.6, 0.13));
+            line((0.6, 0.13), (0.6, 0.26));
+            rect((0.25, 0.3), (0.75, 0.88));
+            line((0.42, 0.42), (0.42, 0.76));
+            line((0.58, 0.42), (0.58, 0.76));
+        }
+        Icon::Eye => {
+            let curve = |sign: f32| -> Vec<egui::Pos2> {
+                (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        pt(0.1 + 0.8 * t, 0.5 - sign * 0.3 * (std::f32::consts::PI * t).sin())
+                    })
+                    .collect()
+            };
+            p.add(egui::Shape::line(curve(1.0), st));
+            p.add(egui::Shape::line(curve(-1.0), st));
+            p.circle_filled(pt(0.5, 0.5), r.width() * 0.13, color);
+        }
+        Icon::List => {
+            for y in [0.25, 0.5, 0.75] {
+                p.circle_filled(pt(0.16, y), r.width() * 0.06, color);
+                line((0.34, y), (0.86, y));
+            }
+        }
+        Icon::Treemap => {
+            rect((0.15, 0.15), (0.55, 0.55));
+            rect((0.6, 0.15), (0.85, 0.5));
+            rect((0.6, 0.55), (0.85, 0.85));
+            rect((0.15, 0.6), (0.55, 0.85));
+        }
+    }
+}
+
+/// A drawn icon button with a rich tooltip: the name in bold and its shortcut underneath.
+/// Disabled buttons stay hoverable so the tooltip still explains them.
+fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bool, active: bool) -> egui::Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 26.0), sense);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let p = ui.painter();
+        if active {
+            p.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+        } else if enabled && resp.hovered() {
+            p.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let color = if enabled { visuals.text_color() } else { visuals.weak_text_color() };
+        draw_icon(p, rect.shrink(7.0), icon, color);
+    }
+    resp.on_hover_ui(|ui| {
+        ui.strong(tip);
+        if !keys.is_empty() {
+            ui.weak(format!("Shortcut: {keys}"));
+        }
+    })
 }
 
 /// Draws the treemap for the active view. Clicks become actions.
@@ -215,20 +365,21 @@ fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt) -> Option<Action> {
     }
 }
 
-/// Keyboard handling. The filter box always has focus, so keys that a text box would
-/// swallow (arrows, Enter, F-keys) are taken first; letters and Backspace go to the filter.
+/// Keyboard handling. The filter box always has focus, so navigation keys are taken
+/// before it sees them. Backspace goes up only while the filter is empty.
 fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &mut String, scroll: &mut bool) -> Vec<Action> {
     let mut out = Vec::new();
     let dialog_open = !matches!(prompt, Prompt::None);
 
-    let (ctrl_n, ctrl_t, ctrl_w, ctrl_tab, ctrl_l, ctrl_f) = ctx.input_mut(|i| {
+    let (ctrl_n, ctrl_t, ctrl_w, ctrl_tab, ctrl_f, ctrl_h, ctrl_m) = ctx.input_mut(|i| {
         (
             i.consume_key(Modifiers::CTRL, Key::N),
             i.consume_key(Modifiers::CTRL, Key::T),
             i.consume_key(Modifiers::CTRL, Key::W),
             i.consume_key(Modifiers::CTRL, Key::Tab),
-            i.consume_key(Modifiers::CTRL, Key::L),
             i.consume_key(Modifiers::CTRL, Key::F),
+            i.consume_key(Modifiers::CTRL, Key::H),
+            i.consume_key(Modifiers::CTRL, Key::M),
         )
     });
     if ctrl_n && !dialog_open {
@@ -243,16 +394,17 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
     if ctrl_tab && !ex.tabs.is_empty() {
         out.push(Action::SwitchTab((ex.active + 1) % ex.tabs.len()));
     }
-    if ctrl_l {
-        ctx.memory_mut(|m| m.request_focus(address_id()));
-    }
     if ctrl_f {
         ctx.memory_mut(|m| m.request_focus(filter_id()));
     }
-    let addr_focus = ctx.memory(|m| m.has_focus(address_id()));
-    if dialog_open || addr_focus {
-        // Dialogs and the address bar own the keyboard; only Escape is ours.
-        if dialog_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if ctrl_h {
+        out.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
+    }
+    if ctrl_m {
+        out.push(Action::SetView(!ex.treemap));
+    }
+    if dialog_open {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             *prompt = Prompt::None;
         }
         return out;
@@ -290,38 +442,44 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
         out.push(Action::Refresh);
     }
 
-    // Movement: always handled, so the filter box never swallows it.
-    let step = ctx.input_mut(|i| {
-        if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-            Some(1)
-        } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-            Some(-1)
-        } else if i.consume_key(Modifiers::NONE, Key::PageDown) {
-            Some(PAGE_ROWS)
-        } else if i.consume_key(Modifiers::NONE, Key::PageUp) {
-            Some(-PAGE_ROWS)
-        } else {
-            None
-        }
-    });
-    if let Some(d) = step
-        && !t.view.is_empty() {
-            let base = t.focus.map(|f| f as isize).unwrap_or(-1);
-            let next = (base + d).clamp(0, t.view.len() as isize - 1) as usize;
-            out.push(Action::SelectRow { index: next, ctrl: false, shift: mods.shift });
+    // Movement within the list. A row is always focused, so these always have a base.
+    let len = t.view.len();
+    if len > 0 {
+        let last = len as isize - 1;
+        let base = t.focus.map(|f| f as isize).unwrap_or(0);
+        let shift = mods.shift;
+        let target = ctx.input_mut(|i| {
+            let mut key = |k: Key| i.consume_key(Modifiers::NONE, k) || i.consume_key(Modifiers::SHIFT, k);
+            if key(Key::Home) {
+                Some(0)
+            } else if key(Key::End) {
+                Some(last)
+            } else if key(Key::ArrowDown) {
+                Some((base + 1).min(last))
+            } else if key(Key::ArrowUp) {
+                Some((base - 1).max(0))
+            } else if key(Key::PageDown) {
+                Some((base + PAGE_ROWS).min(last))
+            } else if key(Key::PageUp) {
+                Some((base - PAGE_ROWS).max(0))
+            } else {
+                None
+            }
+        });
+        if let Some(index) = target {
+            out.push(Action::SelectRow { index: index as usize, ctrl: false, shift });
             *scroll = true;
         }
+    }
 
+    let focused = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei]);
     if enter
-        && let Some(&ei) = t.focus.and_then(|vi| t.view.get(vi)) {
-            out.push(Action::Open(t.entries[ei].path.clone()));
+        && let Some(e) = focused {
+            out.push(Action::Open(e.path.clone()));
         }
     if f2
-        && let Some(&ei) = t.focus.and_then(|vi| t.view.get(vi)) {
-            let e = &t.entries[ei];
-            if !e.is_parent {
-                *prompt = Prompt::Rename(e.path.clone(), e.name.clone());
-            }
+        && let Some(e) = focused.filter(|e| !e.is_parent) {
+            *prompt = Prompt::Rename(e.path.clone(), e.name.clone());
         }
 
     // Editing keys belong to the filter box while it has text.
@@ -353,6 +511,12 @@ impl eframe::App for Gui {
         let ctx = ui.ctx().clone();
         let mut guard = self.ex.lock().unwrap();
         guard.poll();
+
+        // The filter box mirrors the tab's filter. Navigation clears the tab's filter, so the box clears too.
+        if self.filter_edit != guard.active_tab().filter {
+            self.filter_edit = guard.active_tab().filter.clone();
+        }
+
         let mut scroll = std::mem::take(&mut self.scroll_to_focus);
         let mut actions: Vec<Action> = keys(&ctx, &guard, &mut self.prompt, &mut self.filter_edit, &mut scroll);
         self.scroll_to_focus = scroll;
@@ -360,14 +524,10 @@ impl eframe::App for Gui {
         let mut menu: Vec<Action> = Vec::new();
         let busy = ex.is_busy();
 
-        // The filter box always has focus unless something else is being edited.
+        // The filter box always has focus unless a dialog or another widget is being edited.
         let nothing_focused = ctx.memory(|m| m.focused().is_none());
         if nothing_focused && matches!(self.prompt, Prompt::None) {
             ctx.memory_mut(|m| m.request_focus(filter_id()));
-        }
-        // Keep the filter box in step with the tab (refresh, navigation, MCP changes).
-        if self.filter_edit != ex.active_tab().filter && !ctx.memory(|m| m.has_focus(filter_id())) {
-            self.filter_edit = ex.active_tab().filter.clone();
         }
 
         // --- Tab strip
@@ -381,61 +541,52 @@ impl eframe::App for Gui {
                     if ui.selectable_label(i == ex.active, label).clicked() {
                         menu.push(Action::SwitchTab(i));
                     }
-                    if ui.small_button("×").on_hover_text("Close tab (Ctrl+W)").clicked() {
+                    let keys = if i == ex.active { "Ctrl+W" } else { "" };
+                    if icon_button(ui, Icon::Close, "Close tab", keys, true, false).clicked() {
                         menu.push(Action::CloseTab(i));
                     }
                     ui.separator();
                 }
-                if ui.button("+").on_hover_text("New tab (Ctrl+T)").clicked() {
+                if icon_button(ui, Icon::Plus, "New tab", "Ctrl+T", true, false).clicked() {
                     menu.push(Action::NewTab);
                 }
             });
         });
 
-        // --- Navigation bar with the always-focused filter
+        // --- Filter (first, always focused), navigation, and the current path
         egui::Panel::top("nav").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let t = ex.active_tab();
-                if ui.add_enabled(t.index > 0, egui::Button::new("←")).on_hover_text("Back (Alt+Left)").clicked() {
-                    menu.push(Action::Back);
-                }
-                if ui
-                    .add_enabled(t.index + 1 < t.history.len(), egui::Button::new("→"))
-                    .on_hover_text("Forward (Alt+Right)")
-                    .clicked()
-                {
-                    menu.push(Action::Forward);
-                }
-                if ui.add_enabled(t.cur().is_some(), egui::Button::new("↑")).on_hover_text("Up (Backspace)").clicked() {
-                    menu.push(Action::Up);
-                }
-                if ui.button("⟳").on_hover_text("Refresh (F5)").clicked() {
-                    menu.push(Action::Refresh);
-                }
-
-                if !ctx.memory(|m| m.has_focus(address_id())) {
-                    self.address = t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                }
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.address)
-                        .id(address_id())
-                        .desired_width(ui.available_width() - 260.0)
-                        .hint_text("Type a path, or leave empty for This PC"),
-                );
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let typed = self.address.trim().trim_matches('"');
-                    let loc = if typed.is_empty() { None } else { Some(PathBuf::from(typed)) };
-                    menu.push(Action::Navigate(loc));
-                }
-
                 let filter = ui.add(
                     egui::TextEdit::singleline(&mut self.filter_edit)
                         .id(filter_id())
-                        .desired_width(200.0)
+                        .desired_width(180.0)
                         .hint_text("Filter"),
                 );
                 if filter.changed() {
                     menu.push(Action::SetFilter(self.filter_edit.clone()));
+                }
+                ui.separator();
+                let t = ex.active_tab();
+                if icon_button(ui, Icon::Back, "Back", "Alt+Left", t.index > 0, false).clicked() {
+                    menu.push(Action::Back);
+                }
+                if icon_button(ui, Icon::Forward, "Forward", "Alt+Right", t.index + 1 < t.history.len(), false).clicked() {
+                    menu.push(Action::Forward);
+                }
+                if icon_button(ui, Icon::Up, "Up one folder", "Backspace (filter empty) or Alt+Up", t.cur().is_some(), false).clicked() {
+                    menu.push(Action::Up);
+                }
+                if icon_button(ui, Icon::Refresh, "Refresh", "F5", true, false).clicked() {
+                    menu.push(Action::Refresh);
+                }
+                ui.separator();
+                let path = t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "This PC".into());
+                let label = egui::Label::new(RichText::new(&path).monospace())
+                    .selectable(false)
+                    .sense(egui::Sense::click());
+                if ui.add(label).on_hover_text("Click to copy the path").clicked() {
+                    ui.ctx().copy_text(path.clone());
+                    self.toast = Some((format!("Copied {path}"), false, Instant::now()));
                 }
             });
         });
@@ -443,42 +594,38 @@ impl eframe::App for Gui {
         // --- Action bar
         egui::Panel::top("actions").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("New…").on_hover_text("New folder or file (Ctrl+N)").clicked() {
+                if icon_button(ui, Icon::NewItem, "New folder or file", "Ctrl+N", true, false).clicked() {
                     self.prompt = Prompt::NewItem { is_dir: true, name: "New folder".into() };
                 }
                 ui.separator();
-                if ui.button("Cut").clicked() {
+                if icon_button(ui, Icon::Cut, "Cut", "Ctrl+X", true, false).clicked() {
                     menu.push(Action::Cut(ex.targets()));
                 }
-                if ui.button("Copy").clicked() {
+                if icon_button(ui, Icon::Copy, "Copy", "Ctrl+C", true, false).clicked() {
                     menu.push(Action::Copy(ex.targets()));
                 }
-                if ui.button("Paste").clicked() {
+                if icon_button(ui, Icon::Paste, "Paste", "Ctrl+V", ex.clipboard.is_some(), false).clicked() {
                     menu.push(Action::Paste);
                 }
-                ui.separator();
-                if ui.button("Rename").clicked() {
+                if icon_button(ui, Icon::Rename, "Rename", "F2", true, false).clicked() {
                     let t = ex.active_tab();
                     if let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei])
                         && !e.is_parent {
                             self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
                         }
                 }
-                if ui.button("Delete").on_hover_text("Moves to Recycle Bin").clicked() {
+                if icon_button(ui, Icon::Trash, "Delete (moves to Recycle Bin)", "Delete", true, false).clicked() {
                     menu.push(Action::Delete(ex.targets()));
                 }
                 ui.separator();
-                let (mut hidden, mut dot) = (ex.vis.hidden, ex.vis.dot);
-                let c1 = ui.checkbox(&mut hidden, "Hidden");
-                let c2 = ui.checkbox(&mut dot, ".dotfiles");
-                if c1.changed() || c2.changed() {
-                    menu.push(Action::SetVisibility(Visibility { hidden, dot }));
+                if icon_button(ui, Icon::Eye, "Show hidden files and folders", "Ctrl+H", true, ex.vis.hidden).clicked() {
+                    menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                if ui.selectable_label(!ex.treemap, "List").clicked() && ex.treemap {
+                if icon_button(ui, Icon::List, "List view", "Ctrl+M", true, !ex.treemap).clicked() && ex.treemap {
                     menu.push(Action::SetView(false));
                 }
-                if ui.selectable_label(ex.treemap, "Treemap").clicked() && !ex.treemap {
+                if icon_button(ui, Icon::Treemap, "Treemap view", "Ctrl+M", true, ex.treemap).clicked() && !ex.treemap {
                     menu.push(Action::SetView(true));
                 }
             });
@@ -497,7 +644,8 @@ impl eframe::App for Gui {
                     }
                 }
                 drop(sizes);
-                let mut text = format!("{} items", t.view.len().saturating_sub(usize::from(t.view.first().is_some_and(|&i| t.entries[i].is_parent))));
+                let parent_rows = usize::from(t.view.first().is_some_and(|&i| t.entries[i].is_parent));
+                let mut text = format!("{} items", t.view.len() - parent_rows);
                 if sel_count > 0 {
                     text += &format!(" · {sel_count} selected ({})", fmt_size(sel_size));
                 }
@@ -537,10 +685,10 @@ impl eframe::App for Gui {
                         }
                         Some(root) => {
                             ui.strong(format!("Treemap: {}", root.display()));
-                            if ui.button("Up").on_hover_text("Parent folder").clicked() {
+                            if icon_button(ui, Icon::Up, "Treemap parent folder", "", true, false).clicked() {
                                 menu.push(Action::TmUp);
                             }
-                            if ui.button("Reset").on_hover_text("Back to the tab's folder").clicked() {
+                            if icon_button(ui, Icon::Close, "Reset treemap to the tab's folder", "", true, false).clicked() {
                                 menu.push(Action::TmReset);
                             }
                         }
@@ -566,9 +714,10 @@ impl eframe::App for Gui {
                 .max_scroll_height(f32::INFINITY)
                 .auto_shrink([false, false]);
             if std::mem::take(&mut self.scroll_to_focus)
-                && let Some(fi) = t.focus {
-                    builder = builder.scroll_to_row(fi, Some(egui::Align::Center));
-                }
+                && let Some(fi) = t.focus
+            {
+                builder = builder.scroll_to_row(fi, Some(egui::Align::Center));
+            }
 
             builder
                 .header(22.0, |mut header| {

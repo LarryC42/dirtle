@@ -255,7 +255,7 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         "set_filter" => act(ex, Action::SetFilter(str_arg(a, "text")?)),
         "set_visibility" => {
             let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
-            act(ex, Action::SetVisibility(explorer::Visibility { hidden: flag("hidden"), dot: flag("dot") }))
+            act(ex, Action::SetVisibility(explorer::Visibility { hidden: flag("hidden") }))
         }
         "set_view" => match str_arg(a, "mode")?.as_str() {
             "treemap" => act(ex, Action::SetView(true)),
@@ -346,8 +346,8 @@ fn tool_defs() -> Vec<Value> {
             json!({"key": s("name | modified | type | size"), "ascending": b("default true")}), &["key"]),
         tool("set_filter", "Filter visible items by substring (empty clears).", json!({"text": s("filter text")}), &["text"]),
         tool("set_view", "Switch between the list and the treemap.", json!({"mode": s("list | treemap")}), &["mode"]),
-        tool("set_visibility", "Show hidden (Windows attribute) and/or dot-named items such as .git.",
-            json!({"hidden": {"type": "boolean", "description": "show items with the hidden attribute"}, "dot": {"type": "boolean", "description": "show names starting with '.'"}}), &[]),
+        tool("set_visibility", "Show hidden items: those with the hidden attribute or a name starting with '.' (such as .git).",
+            json!({"hidden": {"type": "boolean", "description": "true shows hidden files and folders"}}), &[]),
 
         tool("open", "Open a folder (navigates) or a file (default app).", json!({"path": s("path")}), &["path"]),
         tool("new_folder", "Create a folder in the current folder.", json!({"name": s("folder name")}), &["name"]),

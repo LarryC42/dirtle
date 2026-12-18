@@ -37,24 +37,22 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Names starting with '.', such as `.git`. The ".." row is not a dot-file.
-    pub fn is_dotfile(&self) -> bool {
-        !self.is_parent && self.name.starts_with('.')
+    /// Hidden means the Windows hidden attribute or a leading '.' (such as `.git`).
+    /// These are one thing to the user: a "hidden" folder is a dot-folder, and vice versa.
+    pub fn is_hidden(&self) -> bool {
+        !self.is_parent && (self.hidden || self.name.starts_with('.'))
     }
 }
 
-/// Which hidden items are shown.
+/// Whether hidden items are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Visibility {
-    /// Show items with the Windows hidden attribute.
     pub hidden: bool,
-    /// Show items whose name starts with '.'.
-    pub dot: bool,
 }
 
 impl Visibility {
     fn shows(&self, e: &Entry) -> bool {
-        e.is_parent || ((!e.hidden || self.hidden) && (!e.is_dotfile() || self.dot))
+        e.is_parent || self.hidden || !e.is_hidden()
     }
 }
 
@@ -347,6 +345,8 @@ impl Tab {
     /// Rebuilds `view` from `entries` using the filter, visibility and sort. `sizes` must
     /// already be locked by the caller, so no lock is taken here.
     pub fn rebuild_view(&mut self, sizes: &HashMap<PathBuf, u64>, vis: Visibility) {
+        // Keep the focused item (by path) across rebuilds, so sorting and streaming don't move it.
+        let prev = self.focus.and_then(|vi| self.view.get(vi)).map(|&ei| self.entries[ei].path.clone());
         let q = self.filter.to_lowercase();
         let entries = &self.entries;
         let mut view: Vec<usize> = (0..entries.len())
@@ -373,7 +373,22 @@ impl Tab {
             };
             if asc { ord } else { ord.reverse() }
         });
+        let found = prev.and_then(|p| view.iter().position(|&ei| entries[ei].path == p));
         self.view = view;
+        // Something is always focused and selected when the list has rows.
+        self.focus = match found {
+            Some(vi) => Some(vi),
+            None if self.view.is_empty() => None,
+            None => {
+                self.selected.clear();
+                Some(0)
+            }
+        };
+        if self.selected.is_empty()
+            && let Some(vi) = self.focus {
+                let p = self.entries[self.view[vi]].path.clone();
+                self.selected.insert(p);
+            }
     }
 }
 
@@ -888,6 +903,10 @@ impl Explorer {
                     t.selected = BTreeSet::from([path]);
                     t.anchor = Some(index);
                 }
+                if t.selected.is_empty() {
+                    let p = t.entries[ei].path.clone();
+                    t.selected.insert(p);
+                }
                 t.focus = Some(index);
             }
             Action::Select { paths, toggle } => {
@@ -939,7 +958,9 @@ impl Explorer {
             Action::SetFilter(text) => {
                 let t = self.active_mut();
                 t.filter = text;
+                // A new filter always starts on the first entry.
                 t.focus = None;
+                t.selected.clear();
                 self.rebuild_active();
             }
             Action::SetVisibility(vis) => {
@@ -1138,7 +1159,6 @@ impl Explorer {
             "selected": selected,
             "focus": t.focus,
             "show_hidden": self.vis.hidden,
-            "show_dotfiles": self.vis.dot,
             "view": if self.treemap { "treemap" } else { "list" },
             "treemap_root": self.tm_root.as_ref().map(|p| p.display().to_string()),
             "clipboard": clipboard,
@@ -1189,7 +1209,7 @@ mod tests {
         let off = Visibility::default();
         assert!(!off.shows(&mk(".git", false)));
         assert!(!off.shows(&mk("sys", true)));
-        assert!(Visibility { hidden: false, dot: true }.shows(&mk(".git", false)));
-        assert!(Visibility { hidden: true, dot: false }.shows(&mk("sys", true)));
+        assert!(Visibility { hidden: true }.shows(&mk(".git", false)));
+        assert!(Visibility { hidden: true }.shows(&mk("sys", true)));
     }
 }
