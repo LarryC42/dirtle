@@ -25,6 +25,8 @@ pub struct Gui {
     /// Set by keyboard moves so the table scrolls the focused row into view.
     scroll_to_focus: bool,
     toast: Option<(String, bool, Instant)>,
+    /// The large preview pane beside the list.
+    preview: bool,
 }
 
 /// Opens the window. `ex` may also be driven by the MCP server on another thread.
@@ -38,13 +40,16 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
     eframe::run_native(
         "File Manager",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            // Lets `file://` image URIs load and decode (thumbnails in the preview pane).
+            egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(Gui {
                 ex,
                 prompt: Prompt::None,
                 filter_edit: String::new(),
                 scroll_to_focus: false,
                 toast: None,
+                preview: true,
             }))
         }),
     )
@@ -113,6 +118,7 @@ enum Icon {
     Eye,
     List,
     Treemap,
+    Preview,
 }
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
@@ -218,6 +224,13 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
                 line((0.34, y), (0.86, y));
             }
         }
+        Icon::Preview => {
+            rect((0.12, 0.18), (0.88, 0.82));
+            p.add(egui::Shape::line(
+                [(0.2, 0.72), (0.42, 0.45), (0.56, 0.6), (0.66, 0.5), (0.8, 0.72)].map(|(x, y)| pt(x, y)).to_vec(),
+                st,
+            ));
+        }
         Icon::Treemap => {
             rect((0.15, 0.15), (0.55, 0.55));
             rect((0.6, 0.15), (0.85, 0.5));
@@ -249,6 +262,95 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bo
             ui.weak(format!("Shortcut: {keys}"));
         }
     })
+}
+
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp"];
+
+/// Colour family for an extension, used for the file-type icon.
+fn category(e: &explorer::Entry) -> (&'static str, egui::Color32) {
+    if e.is_dir {
+        return ("Folder", egui::Color32::from_rgb(230, 178, 60));
+    }
+    let x = e.ext.as_str();
+    let c = |r, g, b| egui::Color32::from_rgb(r, g, b);
+    match x {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tif" | "tiff" | "svg" => ("IMG", c(70, 150, 220)),
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" => ("VID", c(150, 90, 200)),
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => ("AUD", c(200, 90, 150)),
+        "zip" | "7z" | "rar" | "tar" | "gz" => ("ZIP", c(140, 110, 70)),
+        "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "cs" | "java" | "go" | "html" | "css" | "json" | "toml" | "md" | "txt" => {
+            ("TXT", c(90, 150, 110))
+        }
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => ("DOC", c(200, 70, 60)),
+        _ => ("FILE", c(120, 130, 145)),
+    }
+}
+
+/// Big icon for a folder or file: a folder shape, or a page with an extension band.
+fn draw_big_icon(p: &egui::Painter, r: egui::Rect, e: &explorer::Entry) {
+    let (label, color) = category(e);
+    let pt = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
+    if e.is_dir {
+        p.rect_filled(egui::Rect::from_min_max(pt(0.12, 0.22), pt(0.46, 0.36)), 4.0, color);
+        p.rect_filled(egui::Rect::from_min_max(pt(0.12, 0.28), pt(0.88, 0.8)), 4.0, color);
+        return;
+    }
+    let page = egui::Rect::from_min_max(pt(0.24, 0.06), pt(0.76, 0.94));
+    p.rect_filled(page, 3.0, egui::Color32::from_gray(245));
+    p.rect_stroke(page, 3.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Inside);
+    let band = egui::Rect::from_min_max(pt(0.24, 0.62), pt(0.76, 0.84));
+    p.rect_filled(band, 0.0, color);
+    let text = if e.ext.is_empty() { label.to_string() } else { e.ext.to_uppercase() };
+    p.text(
+        band.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional((r.width() * 0.12).clamp(9.0, 22.0)),
+        egui::Color32::WHITE,
+    );
+}
+
+/// The preview pane: a thumbnail for images, a type icon otherwise, then the details.
+fn draw_preview(ui: &mut egui::Ui, ex: &Explorer) {
+    let t = ex.active_tab();
+    let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei]) else {
+        ui.label("Nothing selected.");
+        return;
+    };
+    let width = ui.available_width();
+    let area_h = (width * 0.9).clamp(160.0, 360.0);
+    let is_image = !e.is_dir && IMAGE_EXTS.contains(&e.ext.as_str());
+    if is_image {
+        // Loaded and decoded by egui_extras; the loader caches it between frames.
+        let uri = format!("file://{}", e.path.display().to_string().replace('\\', "/"));
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Image::new(uri).max_size(egui::vec2(width, area_h)).maintain_aspect_ratio(true));
+        });
+    } else {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, area_h * 0.6), egui::Sense::hover());
+        let side = rect.height().min(rect.width() * 0.8);
+        let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(side * 0.8, side));
+        draw_big_icon(&ui.painter_at(rect), icon, e);
+    }
+
+    ui.add_space(8.0);
+    if e.is_parent {
+        ui.strong("Parent folder");
+        return;
+    }
+    ui.add(egui::Label::new(RichText::new(&e.name).strong().size(15.0)).wrap().selectable(false));
+    ui.label(type_label(e));
+    let sizes = ex.sizes.lock().unwrap();
+    let size = match (e.is_dir, sizes.get(&e.path)) {
+        (false, _) => fmt_size(e.size),
+        (true, Some(&s)) => fmt_size(s),
+        (true, None) => "measuring…".into(),
+    };
+    drop(sizes);
+    ui.label(format!("Size: {size}"));
+    ui.label(format!("Modified: {}", fmt_time(e.modified)));
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(RichText::new(e.path.display().to_string()).weak().small()).wrap().selectable(false));
 }
 
 /// Draws the treemap for the active view. Clicks become actions.
@@ -511,6 +613,9 @@ impl eframe::App for Gui {
         let ctx = ui.ctx().clone();
         let mut guard = self.ex.lock().unwrap();
         guard.poll();
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P)) {
+            self.preview = !self.preview;
+        }
 
         // The filter box mirrors the tab's filter. Navigation clears the tab's filter, so the box clears too.
         if self.filter_edit != guard.active_tab().filter {
@@ -628,6 +733,10 @@ impl eframe::App for Gui {
                 if icon_button(ui, Icon::Treemap, "Treemap view", "Ctrl+M", true, ex.treemap).clicked() && !ex.treemap {
                     menu.push(Action::SetView(true));
                 }
+                ui.separator();
+                if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
+                    self.preview = !self.preview;
+                }
             });
         });
 
@@ -668,6 +777,17 @@ impl eframe::App for Gui {
                 }
             });
         });
+
+        // --- Large preview of the selected item, beside the list
+        if self.preview {
+            egui::Panel::right("preview")
+                .resizable(true)
+                .default_size(300.0)
+                .min_size(200.0)
+                .show(ui, |ui| {
+                    draw_preview(ui, ex);
+                });
+        }
 
         // --- Main area: treemap or virtual list
         egui::CentralPanel::default().show(ui, |ui| {

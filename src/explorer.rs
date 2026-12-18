@@ -1212,4 +1212,43 @@ mod tests {
         assert!(Visibility { hidden: true }.shows(&mk(".git", false)));
         assert!(Visibility { hidden: true }.shows(&mk("sys", true)));
     }
+
+    /// Drains background listings the way the UI does each frame.
+    fn settle(ex: &mut Explorer) {
+        for _ in 0..1000 {
+            ex.poll();
+            if !ex.loads_busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// True when the focused and only selected row is the ".." row at index 0.
+    fn parent_row_selected(ex: &Explorer) -> bool {
+        let t = ex.active_tab();
+        t.focus == Some(0)
+            && t.view.first().is_some_and(|&ei| t.entries[ei].is_parent)
+            && t.selected.len() == 1
+            && t.selected.contains(&t.entries[t.view[0]].path)
+    }
+
+    #[test]
+    fn navigation_and_filter_select_parent_row() {
+        let base = std::env::temp_dir().join(format!("fm-test-{}", std::process::id()));
+        let child = base.join("child");
+        std::fs::create_dir_all(child.join("sub")).unwrap();
+        std::fs::write(base.join("file.txt"), b"x").unwrap();
+        let mut ex = Explorer::new();
+        ex.apply(Action::Navigate(Some(base.clone()))).unwrap();
+        settle(&mut ex);
+        assert!(parent_row_selected(&ex), "after navigating into a folder");
+        ex.apply(Action::SetFilter("f".into())).unwrap();
+        settle(&mut ex);
+        assert!(parent_row_selected(&ex), "after a filter change");
+        ex.apply(Action::Navigate(Some(child.clone()))).unwrap();
+        settle(&mut ex);
+        assert!(parent_row_selected(&ex), "after navigating into a subfolder");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
