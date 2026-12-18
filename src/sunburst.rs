@@ -120,15 +120,22 @@ pub struct State {
     count: usize,
     /// The kind shown alone, after its slice in the inner ring was clicked.
     focus: Option<usize>,
+    /// The extension the keyboard is on, set by the caller before drawing.
+    pub cursor: Option<usize>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { spin: 0.0, turning: false, since: Instant::now(), count: usize::MAX, focus: None }
+        Self { spin: 0.0, turning: false, since: Instant::now(), count: usize::MAX, focus: None, cursor: None }
     }
 }
 
 impl State {
+    /// The extensions with a slice of their own, in the order they go round the outer ring.
+    pub fn order(&self, segs: &[Seg]) -> Vec<usize> {
+        slices(segs, self.focus).iter().filter_map(|s| if let What::Ext(i) = s.what { Some(i) } else { None }).collect()
+    }
+
     /// Lets the picture build itself again.
     pub fn rebuild(&mut self) {
         self.since = Instant::now();
@@ -339,7 +346,7 @@ pub fn sunburst(ui: &mut egui::Ui, segs: &[Seg], picked: Option<usize>, st: &mut
 
     for piece in &pieces {
         let s = &all[piece.slice];
-        let is_hot = hot == Some(piece.slice);
+        let is_hot = hot == Some(piece.slice) || matches!(s.what, What::Ext(i) if st.cursor == Some(i));
         let chosen = matches!(s.what, What::Ext(i) if picked == Some(i));
         let lift = if is_hot || chosen { tall * 0.45 } else { 0.0 };
         let h = height_of(s) + lift;
@@ -467,7 +474,7 @@ fn sphere(painter: &egui::Painter, centre: Pos2, r: f32, c: Color32, alpha: f32)
 }
 
 /// The most extensions drawn as bubbles; the smallest beyond that are left out.
-const MOST: usize = 220;
+pub const MOST: usize = 220;
 
 /// The bubbles of one kind, packed together.
 struct Cluster {
@@ -550,7 +557,7 @@ pub fn bubbles(ui: &mut egui::Ui, segs: &[Seg], picked: Option<usize>, st: &mut 
             let at = centre + egui::vec2(ms.0, ms.1) * scale * grow + drift;
             let br = mr * scale * grow;
             let over = pointer.is_some_and(|p| p.distance(at) <= br);
-            let chosen = picked == Some(i);
+            let chosen = picked == Some(i) || st.cursor == Some(i);
             let shade = ext_colour(&segs[i], i);
             sphere(&painter, at, br * if over { 1.06 } else { 1.0 }, if over || chosen { mix(shade, Color32::WHITE, 0.22) } else { shade }, 0.96);
             if chosen {

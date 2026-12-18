@@ -158,6 +158,8 @@ pub struct Gui {
     /// Which picture the by-type view draws.
     types_look: TypesLook,
     types_round: crate::sunburst::State,
+    /// The extension the keyboard is on in Space by type.
+    types_cursor: Option<String>,
     type_sel: std::collections::BTreeSet<PathBuf>,
     type_anchor: Option<usize>,
 }
@@ -244,6 +246,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                     _ => TypesLook::Sunburst,
                 },
                 types_round: Default::default(),
+                types_cursor: None,
                 type_sel: Default::default(),
                 type_anchor: None,
             }))
@@ -826,6 +829,27 @@ fn draw_treemap(ui: &mut egui::Ui, ex: &Explorer, out: &mut Vec<Action>) {
     let mods = ui.input(|i| i.modifiers);
     let selected = &ex.active_tab().selected;
 
+    // The keyboard's tile: the biggest to begin with. Arrows move it; Enter goes in.
+    let cursor_id = egui::Id::unique("dirtle treemap cursor");
+    let cursor: Option<PathBuf> = ui.data(|d| d.get_temp(cursor_id));
+    let mut at = cursor.as_ref().and_then(|c| items.iter().position(|&(i, _)| entries[i].path == *c)).unwrap_or(0);
+    let keys = crate::blocks::take_keys(ui.ctx());
+    if let Some(dir) = keys.arrow() {
+        let points: Vec<(usize, egui::Pos2)> = tiles.iter().enumerate().map(|(k, t)| (k, egui::pos2((t.x + t.w / 2.0) as f32, (t.y + t.h / 2.0) as f32))).collect();
+        at = crate::blocks::step_toward(&points, at, dir).unwrap_or(at);
+    }
+    let on = &entries[items[at].0];
+    if cursor.as_ref() != Some(&on.path) {
+        ui.data_mut(|d| d.insert_temp(cursor_id, on.path.clone()));
+        // At the top level the tab's selection follows, so the preview pane does too.
+        if ex.active_tab().entries.iter().any(|e| e.path == on.path) && !selected.contains(&on.path) {
+            out.push(Action::Select { paths: vec![on.path.clone()], toggle: false });
+        }
+    }
+    if keys.enter {
+        out.push(if on.is_dir { Action::DrillDown(on.path.clone()) } else { Action::Open(on.path.clone()) });
+    }
+
     let mut hovered: Option<(usize, u64)> = None;
     for (&(i, size), t) in items.iter().zip(tiles.iter()) {
         let e = &entries[i];
@@ -852,8 +876,17 @@ fn draw_treemap(ui: &mut egui::Ui, ex: &Explorer, out: &mut Vec<Action>) {
         }
     }
 
+    {
+        let t = &tiles[at];
+        let r = egui::Rect::from_min_size(egui::pos2(t.x as f32, t.y as f32), egui::vec2(t.w as f32, t.h as f32));
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(3.0, egui::Color32::WHITE), egui::StrokeKind::Inside);
+        painter.rect_stroke(r.shrink(3.0), 0.0, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+    }
     if let Some((i, size)) = hovered {
         let e = &entries[i];
+        if resp.clicked() {
+            ui.data_mut(|d| d.insert_temp(cursor_id, e.path.clone()));
+        }
         resp = resp.on_hover_text(format!("{}\n{}", e.name, fmt_size(size)));
         if resp.double_clicked() {
             // Folders drill down into the treemap; files open normally.
@@ -1205,6 +1238,26 @@ fn keys(
         return out;
     }
 
+    // The pictures take the arrow keys themselves: where "right" leads depends on what is drawn.
+    // The treemap and Space by type take Enter too, to drill in.
+    let enter = if matches!(ex.view, ViewMode::Blocks | ViewMode::Treemap | ViewMode::Types) {
+        let (l, r, u, d) = ctx.input_mut(|i| {
+            let mut key = |k: Key| i.consume_key(Modifiers::NONE, k);
+            (key(Key::ArrowLeft), key(Key::ArrowRight), key(Key::ArrowUp), key(Key::ArrowDown))
+        });
+        let theirs = enter && ex.view != ViewMode::Blocks;
+        crate::blocks::put_keys(ctx, crate::blocks::Keys { dx: r as i8 - l as i8, dy: d as i8 - u as i8, enter: theirs });
+        enter && !theirs
+    } else {
+        enter
+    };
+    // Blocks: something is always selected, so Enter has somewhere to go.
+    if ex.view == ViewMode::Blocks && t.focus.and_then(|f| t.view.get(f)).is_none_or(|&ei| t.entries[ei].is_parent)
+        && let Some(first) = (0..t.view.len()).find(|&vi| !t.entries[t.view[vi]].is_parent)
+    {
+        out.push(Action::SelectRow { index: first, ctrl: false, shift: false });
+    }
+
     // The cone tree: Up and Down turn the cone a card at a time, round and round. The card at
     // the front is the focused item, so Enter goes into it.
     if ex.view == ViewMode::Cone {
@@ -1345,7 +1398,7 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
         let tiles: Vec<Tile> = ty
             .groups
             .iter()
-            .map(|g| Tile { name: g.label(), district: blocks::district(false, &g.ext), size: g.bytes, selected: ty.pick.as_ref() == Some(&g.ext), focused: false })
+            .map(|g| Tile { name: g.label(), district: blocks::district(false, &g.ext), size: g.bytes, selected: ty.pick.as_ref() == Some(&g.ext), focused: self.types_cursor.as_ref() == Some(&g.ext) })
             .collect();
         let full = ui.available_size();
         let city_h = if picked.is_some() { (full.y * 0.44).max(170.0) } else { full.y };
@@ -1370,20 +1423,41 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
         }
         let pick_at = ty.pick.as_ref().and_then(|p| ty.groups.iter().position(|g| &g.ext == p));
         let look = self.types_look;
-        let (hovered, resp, tips) = ui
+        // The keyboard's extension. Arrows move it; Enter lists its files, as a click does.
+        let keys = blocks::take_keys(ui.ctx());
+        let cursor_at = self.types_cursor.as_ref().and_then(|c| ty.groups.iter().position(|g| &g.ext == c));
+        self.types_round.cursor = cursor_at;
+        let along = |order: Vec<usize>| -> Option<usize> {
+            let step = if keys.dx != 0 { keys.dx } else { keys.dy } as isize;
+            if step == 0 || order.is_empty() {
+                return None;
+            }
+            Some(match cursor_at.and_then(|c| order.iter().position(|&i| i == c)) {
+                Some(p) => order[(p as isize + step).rem_euclid(order.len() as isize) as usize],
+                None => order[0],
+            })
+        };
+        let (hovered, resp, tips, next) = ui
             .allocate_ui(egui::vec2(full.x, city_h), |ui| {
                 if look == TypesLook::City {
                     let got = blocks::city(ui, &tiles, &mut self.types_city, empty);
-                    return (got.hovered, got.resp, true);
+                    let next = keys.arrow().and_then(|dir| match cursor_at {
+                        Some(at) => {
+                            let points: Vec<(usize, egui::Pos2)> = got.bounds.iter().map(|(i, r)| (*i, r.center_bottom())).collect();
+                            blocks::step_toward(&points, at, dir)
+                        }
+                        None => (!tiles.is_empty()).then_some(0),
+                    });
+                    return (got.hovered, got.resp, true, next);
                 }
                 use crate::sunburst::{self, Seg};
                 let segs: Vec<Seg> = ty.groups.iter().map(|g| Seg { label: g.label(), kind: blocks::district(false, &g.ext), bytes: g.bytes, files: g.files.len() }).collect();
-                let got = if look == TypesLook::Sunburst {
-                    sunburst::sunburst(ui, &segs, pick_at, &mut self.types_round, empty)
+                let (got, order) = if look == TypesLook::Sunburst {
+                    (sunburst::sunburst(ui, &segs, pick_at, &mut self.types_round, empty), self.types_round.order(&segs))
                 } else {
-                    sunburst::bubbles(ui, &segs, pick_at, &mut self.types_round, empty)
+                    (sunburst::bubbles(ui, &segs, pick_at, &mut self.types_round, empty), (0..segs.len().min(sunburst::MOST)).collect())
                 };
-                (got.hovered, got.resp, false)
+                (got.hovered, got.resp, false, along(order))
             })
             .inner;
         struct Got {
@@ -1391,6 +1465,17 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
             resp: egui::Response,
         }
         let got = Got { hovered, resp };
+        if let Some(n) = next {
+            self.types_cursor = Some(ty.groups[n].ext.clone());
+            ui.ctx().request_repaint();
+        }
+        if keys.enter && let Some(i) = cursor_at {
+            let g = &ty.groups[i];
+            let again = ty.pick.as_ref() == Some(&g.ext);
+            out.push(Action::TypesPick(if again { None } else { Some(g.ext.clone()) }));
+            self.type_sel.clear();
+            self.type_anchor = None;
+        }
         if let Some(i) = got.hovered {
             let g = &ty.groups[i];
             if got.resp.clicked() {
@@ -2241,7 +2326,7 @@ impl eframe::App for Gui {
                             }
                         }
                     }
-                    ui.label("(double-click a folder to drill in)");
+                    ui.label("(arrows move, Enter or double-click drills in)");
                 });
                 draw_treemap(ui, ex, &mut menu);
                 return;
@@ -2266,7 +2351,7 @@ impl eframe::App for Gui {
             if ex.view == ViewMode::Blocks {
                 ui.horizontal(|ui| {
                     ui.strong(format!("Blocks: {}", t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
-                    ui.weak("Taller means bigger. Scroll to zoom, drag the ground to move.");
+                    ui.weak("Taller means bigger. Arrows move, Enter opens. Scroll to zoom, drag the ground to move.");
                 });
                 let sizes = ex.sizes.lock().unwrap();
                 let got = crate::blocks::show(ui, t, &sizes, &mut self.blocks, &mut menu);

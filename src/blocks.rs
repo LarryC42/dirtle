@@ -189,6 +189,50 @@ pub struct CityOut {
     pub bounds: Vec<(usize, Rect)>,
 }
 
+/// Arrow keys and Enter, taken from the keyboard before the filter box sees them and left
+/// here for the picture that is showing.
+#[derive(Clone, Copy, Default)]
+pub struct Keys {
+    pub dx: i8,
+    pub dy: i8,
+    pub enter: bool,
+}
+
+impl Keys {
+    pub fn arrow(&self) -> Option<Vec2> {
+        ((self.dx, self.dy) != (0, 0)).then(|| egui::vec2(self.dx as f32, self.dy as f32))
+    }
+}
+
+fn keys_id() -> egui::Id {
+    egui::Id::unique("dirtle picture keys")
+}
+
+pub fn put_keys(ctx: &egui::Context, keys: Keys) {
+    ctx.data_mut(|d| d.insert_temp(keys_id(), keys));
+}
+
+pub fn take_keys(ctx: &egui::Context) -> Keys {
+    ctx.data_mut(|d| d.remove_temp::<Keys>(keys_id())).unwrap_or_default()
+}
+
+/// The thing an arrow key moves to: of those lying the way `dir` points from `from`, the
+/// nearest, counting sideways distance as costlier than distance ahead.
+pub fn step_toward(points: &[(usize, Pos2)], from: usize, dir: Vec2) -> Option<usize> {
+    let here = points.iter().find(|p| p.0 == from)?.1;
+    points
+        .iter()
+        .filter(|p| p.0 != from)
+        .filter_map(|&(i, p)| {
+            let v = p - here;
+            let ahead = v.x * dir.x + v.y * dir.y;
+            let aside = (v.x * dir.y - v.y * dir.x).abs();
+            (ahead > 1.0 && aside < ahead * 2.5).then_some((i, ahead + aside * 2.5))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|p| p.0)
+}
+
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
@@ -437,6 +481,15 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
         .map(|e| Tile { name: e.name.clone(), district: district(e.is_dir, &e.ext), size: size_of(e), selected: t.selected.contains(&e.path), focused: focus == Some(&e.path) })
         .collect();
     let got = city(ui, &tiles, st, "Nothing here to build with.");
+    // The arrow keys move the selection to the next tower that way on screen.
+    if let Some(dir) = take_keys(ui.ctx()).arrow()
+        && let Some(at) = entries.iter().position(|e| focus == Some(&e.path))
+    {
+        let points: Vec<(usize, Pos2)> = got.bounds.iter().map(|(i, r)| (*i, r.center_bottom())).collect();
+        if let Some(to) = step_toward(&points, at, dir) {
+            out.push(Action::Select { paths: vec![entries[to].path.clone()], toggle: false });
+        }
+    }
     for (i, rect) in &got.bounds {
         if entries[*i].is_dir {
             ret.zones.push((*rect, entries[*i].path.clone()));
@@ -467,6 +520,18 @@ pub fn show(ui: &mut egui::Ui, t: &Tab, sizes: &HashMap<PathBuf, u64>, st: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_go_to_the_nearest_thing_that_way() {
+        let p = |i, x: f32, y: f32| (i, egui::pos2(x, y));
+        // 0 in the middle; 1 right, 2 far right, 3 below, 4 up and a little right.
+        let points = [p(0, 0.0, 0.0), p(1, 10.0, 1.0), p(2, 30.0, 0.0), p(3, 2.0, 12.0), p(4, 3.0, -9.0)];
+        assert_eq!(step_toward(&points, 0, egui::vec2(1.0, 0.0)), Some(1));
+        assert_eq!(step_toward(&points, 0, egui::vec2(0.0, 1.0)), Some(3));
+        assert_eq!(step_toward(&points, 0, egui::vec2(0.0, -1.0)), Some(4));
+        assert_eq!(step_toward(&points, 0, egui::vec2(-1.0, 0.0)), None, "nothing lies to the left");
+        assert_eq!(step_toward(&points, 1, egui::vec2(1.0, 0.0)), Some(2));
+    }
 
     fn item(is_dir: bool, ext: &str, size: u64) -> Item {
         Item { district: district(is_dir, ext), size }

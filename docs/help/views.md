@@ -38,6 +38,8 @@ Every item is a rectangle sized by how much space it uses. Big rectangles are bi
 - **Double-click a folder** to look inside it. **Double-click a file** to open it.
 - Use the buttons above the treemap to go up one level or return to the tab's folder.
 
+**Keyboard.** One tile always has a thick white outline: the biggest, to begin with. The arrow keys move the outline to the next tile that way. **Enter** drills into a folder, or opens a file.
+
 The filter narrows the treemap. It matches names, and also kinds: `d` keeps a folder called `data` and every document. The kinds are the ones the [Blocks](#blocks) view uses.
 
 Looking inside a folder in the treemap does not change the tab's folder. Items with no size yet, and empty files, are not drawn.
@@ -63,6 +65,8 @@ The folder as a small city of glass blocks. Every item is one block.
 | Move or copy an item | Drag its block onto a folder block, a tab or a quick nav |
 
 Names appear on the roofs once you zoom in far enough.
+
+**Keyboard.** One tower is always selected: its roof is outlined and its name shows. The four arrow keys move the selection to the next tower that way on screen. **Enter** goes into a folder, or opens a file.
 
 The filter narrows the city. Here it matches names and also kinds: `d` keeps a folder called `data` and every document, and `pic` keeps every picture.
 
@@ -144,6 +148,17 @@ Kinds have their own colours. Extensions in **Other** each get a colour from the
 
 - A ring of blocks turns while it works, with the share of the drive covered so far and a count of files. On a fast drive this takes well under a minute.
 - That list is saved. After that, every folder on the drive appears in about a second, also after Dirtle is restarted.
+
+### Keyboard
+
+| Key | Does |
+|---|---|
+| **Right**, **Left** | Sunburst: move round the outer ring. Bubbles: move to the next smaller or bigger type. The one you are on lifts or lights up. |
+| Four arrows | Blocks picture: move to the next tower that way |
+| **Enter** | List the files of the type you are on. **Enter** again closes the list. |
+| **Esc** | Close the list |
+
+The first arrow press starts at the biggest type.
 
 ### Listing and deleting files
 
