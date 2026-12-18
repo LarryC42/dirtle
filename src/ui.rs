@@ -1,7 +1,7 @@
 //! egui front end. It only draws `Explorer` state and turns user input into `Action`s.
 
 use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, Visibility};
-use crate::navs::{Nav, NavStore};
+use crate::navs::{Nav, NavIcon, NavStore};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::path::PathBuf;
@@ -315,6 +315,100 @@ fn list_move(ctx: &egui::Context, base: isize, len: usize) -> Option<usize> {
         };
         Some(target as usize)
     })
+}
+
+/// Draws a quick-nav icon in `r`, in the same line-art style as the toolbar icons.
+fn draw_nav_icon(p: &egui::Painter, r: egui::Rect, kind: NavIcon, color: egui::Color32) {
+    let pt = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
+    let st = egui::Stroke::new(1.3, color);
+    let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], st);
+    let rect = |a: (f32, f32), b: (f32, f32)| {
+        p.rect_stroke(egui::Rect::from_min_max(pt(a.0, a.1), pt(b.0, b.1)), 1.0, st, egui::StrokeKind::Inside)
+    };
+    match kind {
+        NavIcon::Folder => {
+            p.rect_filled(egui::Rect::from_min_max(pt(0.05, 0.22), pt(0.42, 0.36)), 2.0, color);
+            p.rect_filled(egui::Rect::from_min_max(pt(0.05, 0.3), pt(0.95, 0.85)), 2.0, color);
+        }
+        NavIcon::Computer => {
+            rect((0.1, 0.15), (0.9, 0.7));
+            line((0.5, 0.7), (0.5, 0.85));
+            line((0.3, 0.88), (0.7, 0.88));
+        }
+        NavIcon::Desktop => {
+            rect((0.08, 0.12), (0.92, 0.72));
+            line((0.08, 0.56), (0.92, 0.56));
+            line((0.3, 0.86), (0.7, 0.86));
+        }
+        NavIcon::Home => {
+            line((0.08, 0.5), (0.5, 0.12));
+            line((0.5, 0.12), (0.92, 0.5));
+            rect((0.22, 0.5), (0.78, 0.9));
+        }
+        NavIcon::Documents => {
+            rect((0.2, 0.08), (0.8, 0.92));
+            line((0.33, 0.35), (0.67, 0.35));
+            line((0.33, 0.5), (0.67, 0.5));
+            line((0.33, 0.65), (0.67, 0.65));
+        }
+        NavIcon::Downloads => {
+            line((0.5, 0.1), (0.5, 0.62));
+            line((0.3, 0.45), (0.5, 0.65));
+            line((0.7, 0.45), (0.5, 0.65));
+            line((0.12, 0.7), (0.12, 0.9));
+            line((0.88, 0.7), (0.88, 0.9));
+            line((0.12, 0.9), (0.88, 0.9));
+        }
+        NavIcon::Pictures => {
+            rect((0.08, 0.15), (0.92, 0.85));
+            line((0.2, 0.72), (0.42, 0.45));
+            line((0.42, 0.45), (0.56, 0.6));
+            line((0.56, 0.6), (0.8, 0.4));
+        }
+        NavIcon::Music => {
+            p.circle_filled(pt(0.3, 0.75), r.width() * 0.14, color);
+            line((0.44, 0.75), (0.44, 0.15));
+            line((0.44, 0.15), (0.78, 0.25));
+        }
+        NavIcon::Videos => {
+            rect((0.08, 0.2), (0.92, 0.8));
+            p.add(egui::Shape::convex_polygon(
+                vec![pt(0.42, 0.35), pt(0.42, 0.65), pt(0.66, 0.5)],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        NavIcon::Drive => {
+            rect((0.08, 0.25), (0.92, 0.75));
+            p.circle_filled(pt(0.75, 0.6), r.width() * 0.06, color);
+            line((0.2, 0.6), (0.55, 0.6));
+        }
+    }
+}
+
+/// One quick-nav row: icon, then name. Highlighted when it has the focus.
+fn nav_row(ui: &mut egui::Ui, nav: &Nav, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+        } else if resp.hovered() {
+            p.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let color = visuals.text_color();
+        let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 12.0, rect.center().y), egui::vec2(16.0, 16.0));
+        draw_nav_icon(p, icon, nav.icon, color);
+        p.text(
+            egui::pos2(rect.left() + 28.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &nav.name,
+            egui::FontId::proportional(14.0),
+            color,
+        );
+    }
+    resp
 }
 
 /// Indices into `all` whose names contain `query` (case ignored).
@@ -726,8 +820,7 @@ impl Gui {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (vi, &ai) in visible.iter().enumerate() {
                 let nav = &all[ai];
-                let text = if nav.user { format!("★ {}", nav.name) } else { nav.name.clone() };
-                let resp = ui.selectable_label(focus == Some(vi), text);
+                let resp = nav_row(ui, nav, focus == Some(vi));
                 if focus == Some(vi) && std::mem::take(&mut self.nav_scroll) {
                     resp.scroll_to_me(None);
                 }
@@ -802,10 +895,11 @@ impl eframe::App for Gui {
             self.nav_focused = false;
         }
         // One of the two filters always has focus; Tab moves it between them.
+        // Only the two filter boxes take the keyboard: any other widget that gains focus (Tab
+        // moves focus through buttons by default) hands it straight back to the right filter.
         if matches!(self.prompt, Prompt::None) {
             let want = if self.nav_focused { nav_filter_id() } else { filter_id() };
-            let is_filter = focused.is_none() || focused == Some(filter_id()) || focused == Some(nav_filter_id());
-            if (is_filter || tab_key) && focused != Some(want) {
+            if focused != Some(want) {
                 ctx.memory_mut(|m| m.request_focus(want));
             }
         }
@@ -849,15 +943,6 @@ impl eframe::App for Gui {
         // --- Folder filter (first, focused by default), navigation, and the current path
         egui::Panel::top("nav").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let filter = ui.add(
-                    egui::TextEdit::singleline(&mut self.filter_edit)
-                        .id(filter_id())
-                        .desired_width(180.0)
-                        .hint_text("Filter"),
-                );
-                if filter.changed() {
-                    menu.push(Action::SetFilter(self.filter_edit.clone()));
-                }
                 if icon_button(ui, Icon::Sidebar, "Quick navs panel", "Ctrl+B", true, self.navs_open).clicked() {
                     self.navs_open = !self.navs_open;
                 }
@@ -997,6 +1082,17 @@ impl eframe::App for Gui {
 
         // --- Main area: treemap or virtual list
         egui::CentralPanel::default().show(ui, |ui| {
+            // The folder filter sits over the list, like the quick-navs filter does over its list.
+            let filter = ui.add(
+                egui::TextEdit::singleline(&mut self.filter_edit)
+                    .id(filter_id())
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Filter files and folders"),
+            );
+            if filter.changed() {
+                menu.push(Action::SetFilter(self.filter_edit.clone()));
+            }
+            ui.add_space(2.0);
             let t = ex.active_tab();
             if let Some(err) = &t.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);

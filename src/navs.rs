@@ -6,12 +6,28 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Which icon a nav shows. The UI draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NavIcon {
+    Computer,
+    Home,
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Music,
+    Videos,
+    Drive,
+    Folder,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nav {
     pub name: String,
     /// `None` is This PC.
     pub path: Loc,
     pub user: bool,
+    pub icon: NavIcon,
 }
 
 pub struct NavStore {
@@ -24,24 +40,24 @@ pub struct NavStore {
 
 impl NavStore {
     pub fn load() -> Self {
-        let mut builtin = vec![Nav { name: "This PC".into(), path: None, user: false }];
-        let well_known: [(&str, Option<PathBuf>); 7] = [
-            ("Home", dirs::home_dir()),
-            ("Desktop", dirs::desktop_dir()),
-            ("Documents", dirs::document_dir()),
-            ("Downloads", dirs::download_dir()),
-            ("Pictures", dirs::picture_dir()),
-            ("Music", dirs::audio_dir()),
-            ("Videos", dirs::video_dir()),
+        let mut builtin = vec![Nav { name: "This PC".into(), path: None, user: false, icon: NavIcon::Computer }];
+        let well_known: [(&str, Option<PathBuf>, NavIcon); 7] = [
+            ("Home", dirs::home_dir(), NavIcon::Home),
+            ("Desktop", dirs::desktop_dir(), NavIcon::Desktop),
+            ("Documents", dirs::document_dir(), NavIcon::Documents),
+            ("Downloads", dirs::download_dir(), NavIcon::Downloads),
+            ("Pictures", dirs::picture_dir(), NavIcon::Pictures),
+            ("Music", dirs::audio_dir(), NavIcon::Music),
+            ("Videos", dirs::video_dir(), NavIcon::Videos),
         ];
-        for (name, path) in well_known {
+        for (name, path, icon) in well_known {
             if let Some(path) = path {
-                builtin.push(Nav { name: name.into(), path: Some(path), user: false });
+                builtin.push(Nav { name: name.into(), path: Some(path), user: false, icon });
             }
         }
         for d in list_drives() {
             let letter = d.name.trim_end_matches('\\');
-            builtin.push(Nav { name: format!("Drive {letter}"), path: Some(d.path), user: false });
+            builtin.push(Nav { name: format!("Drive {letter}"), path: Some(d.path), user: false, icon: NavIcon::Drive });
         }
 
         let file = dirs::config_dir().map(|c| c.join("filemanager").join("navs.json"));
@@ -59,7 +75,7 @@ impl NavStore {
         self.builtin.iter().chain(self.user.iter()).cloned().collect()
     }
 
-    /// Adds a user nav for `path`. Returns false if that folder already has one.
+    /// Adds a user nav for `path`. Fails if that folder already has one.
     pub fn add_user(&mut self, path: PathBuf) -> Result<(), String> {
         if self.all().iter().any(|n| n.path.as_deref() == Some(path.as_path())) {
             return Err(format!("{} is already in quick navs", path.display()));
@@ -68,7 +84,7 @@ impl NavStore {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        self.user.push(Nav { name, path: Some(path), user: true });
+        self.user.push(Nav { name, path: Some(path), user: true, icon: NavIcon::Folder });
         self.save()
     }
 
@@ -107,6 +123,7 @@ fn parse_user(v: &Value) -> Vec<Nav> {
                 name: o.get("name")?.as_str()?.to_string(),
                 path: Some(PathBuf::from(o.get("path")?.as_str()?)),
                 user: true,
+                icon: NavIcon::Folder,
             })
         })
         .collect()
