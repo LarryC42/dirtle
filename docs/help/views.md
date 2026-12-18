@@ -1,8 +1,10 @@
-# Views: list, large icons, treemap, blocks, by type, cone tree
+# Views: list, large icons, treemap, blocks, cone tree, and space by type
 
-Dirtle shows a folder six ways. Press **F4** to step through them in order, or use the six view buttons in the title bar.
+Dirtle shows a folder's items five ways. Press **F4** to step through them in order, or use the five view buttons in the title bar.
 
-**List** → **Large icons** → **Treemap** → **Blocks** → **By type** → **Cone tree** → back to List
+**List** → **Large icons** → **Treemap** → **Blocks** → **Cone tree** → back to List
+
+[Space by type](#space-by-type) is different: it looks at every file below the folder, not the folder's own items. It has its own button, set apart from the views, and its own key, **F6**.
 
 ## List
 
@@ -68,7 +70,32 @@ Heights use a compressed scale, so small items stay visible beside huge ones. Us
 
 ![The Blocks view of the Windows folder: folders in amber, programs in blue](../img/blocks.png)
 
-## By type
+## Cone tree
+
+A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder is on the left. Its contents stand around a ring to its right. Each folder in that ring has a ring of its own contents further right.
+
+- Near cards are large and bright. Far cards are smaller and fade into the room.
+- Each card carries the item's own icon, the same one the list shows. Very small cards leave it out; zoom in to see it.
+- Folder cards are cream. File cards are white, with a coloured stripe for their kind.
+- The bar along the foot of a card compares its size with the biggest item in its ring.
+- Shadows on the floor show where each card stands in depth.
+
+| To | Do this |
+|---|---|
+| Bring a card to the front | Click it. The tree turns. |
+| Go into a folder, or open a file | Double-click the card |
+| Turn the tree by hand | Drag up or down on the background |
+| Zoom | Scroll the mouse wheel |
+
+The first ring shows what the list shows: the filter, the hidden-items setting and the sort order all apply to it. The inner rings are not filtered.
+
+The tree is two levels deep. Each ring shows at most 40 items; a note at the top says how many are not drawn. Type in the filter, or go into a folder, to see the rest. Drag and drop does not work in this view.
+
+![The cone tree of a project folder](../img/cone.png)
+
+## Space by type
+
+Press **F6**, or use its button in the title bar. Press **F6** again to go back to the view you came from. **F4** also leaves it, for the list.
 
 Answers "which kinds of file are using the space?" Dirtle looks through the folder **and every folder below it**, and adds up the files by extension.
 
@@ -142,29 +169,6 @@ The list is kept in `%LOCALAPPDATA%\dirtle`, one file for each drive. It can be 
 Each drive, and each network share, has its own list. Folders reached through a link or junction are not followed.
 
 ![By type: the .sys tower is picked and its files are listed with full paths](../img/types.png)
-
-## Cone tree
-
-A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder is on the left. Its contents stand around a ring to its right. Each folder in that ring has a ring of its own contents further right.
-
-- Near cards are large and bright. Far cards are smaller and fade into the room.
-- Each card carries the item's own icon, the same one the list shows. Very small cards leave it out; zoom in to see it.
-- Folder cards are cream. File cards are white, with a coloured stripe for their kind.
-- The bar along the foot of a card compares its size with the biggest item in its ring.
-- Shadows on the floor show where each card stands in depth.
-
-| To | Do this |
-|---|---|
-| Bring a card to the front | Click it. The tree turns. |
-| Go into a folder, or open a file | Double-click the card |
-| Turn the tree by hand | Drag up or down on the background |
-| Zoom | Scroll the mouse wheel |
-
-The first ring shows what the list shows: the filter, the hidden-items setting and the sort order all apply to it. The inner rings are not filtered.
-
-The tree is two levels deep. Each ring shows at most 40 items; a note at the top says how many are not drawn. Type in the filter, or go into a folder, to see the rest. Drag and drop does not work in this view.
-
-![The cone tree of a project folder](../img/cone.png)
 
 ## Icons and thumbnails load in the background
 

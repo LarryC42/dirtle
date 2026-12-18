@@ -1145,6 +1145,9 @@ fn keys(
     if f4 {
         out.push(Action::CycleView);
     }
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6)) {
+        out.push(Action::ToggleTypes);
+    }
     if dialog_open {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             *prompt = Prompt::None;
@@ -1975,18 +1978,22 @@ impl eframe::App for Gui {
                     menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                // F4 cycles list -> large icons -> treemap -> blocks -> by type; each button also switches directly.
+                // F4 cycles list -> large icons -> treemap -> blocks -> cone tree; each button also switches directly.
                 for (icon, tip, mode) in [
                     (Icon::List, "List view", ViewMode::List),
                     (Icon::Grid, "Large icons view", ViewMode::Icons),
                     (Icon::Treemap, "Treemap view", ViewMode::Treemap),
                     (Icon::Blocks, "Blocks view: a city where bigger items stand taller", ViewMode::Blocks),
-                    (Icon::Types, "By type view: space used by each file extension, in this folder and below", ViewMode::Types),
                     (Icon::Cone, "Cone tree view: the folder and the folders inside it as a turning 3D tree", ViewMode::Cone),
                 ] {
                     if icon_button(ui, icon, tip, "F4 cycles views", true, ex.view == mode).clicked() {
                         menu.push(Action::SetView(mode));
                     }
+                }
+                ui.separator();
+                // Not a view of the folder's items, so it stands apart with its own key.
+                if icon_button(ui, Icon::Types, "Space by type: what each kind of file takes up, in this folder and everything below it", "F6", true, ex.view == ViewMode::Types).clicked() {
+                    menu.push(Action::ToggleTypes);
                 }
                 ui.separator();
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {

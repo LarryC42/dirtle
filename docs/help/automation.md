@@ -62,6 +62,7 @@ Use `["--mcp", "--show"]` to watch the assistant work in a window.
 | `set_sort` | Sorts by `name`, `modified`, `type` or `size` |
 | `set_filter` | Filters by text. Empty clears |
 | `set_view` | `list`, `icons`, `treemap`, `blocks`, `types` or `cone` |
+| `toggle_types` | Space by type on or off, as **F6** does |
 | `types_scan` | Space used by each file extension in the current folder and below |
 | `types_files` | The files with one extension, largest first, with full paths |
 | `set_visibility` | Shows or hides hidden items |

@@ -46,7 +46,7 @@ Now you know how much space a clean build would give back.
 
 Build output can always be rebuilt, so it is safe to delete.
 
-1. Press **F4** to return to the list.
+1. Press **F4** until the list returns, or click the List button in the title bar.
 2. Select the build folder.
 3. Press **Ctrl+Delete**.
 

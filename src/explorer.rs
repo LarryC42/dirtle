@@ -112,8 +112,10 @@ pub enum Action {
     SetFilter(String),
     SetVisibility(Visibility),
     SetView(ViewMode),
-    /// Next view in the order list -> icons -> treemap -> blocks -> types -> cone -> list (F4).
+    /// Next view in the order list -> icons -> treemap -> blocks -> cone -> list (F4).
     CycleView,
+    /// Space by type on or off (F6). Off returns to the view it was opened from.
+    ToggleTypes,
     /// Measure the subfolders of the current folder.
     Analyze,
     DrillDown(PathBuf),
@@ -735,9 +737,10 @@ impl ViewMode {
             Self::List => Self::Icons,
             Self::Icons => Self::Treemap,
             Self::Treemap => Self::Blocks,
-            Self::Blocks => Self::Types,
-            Self::Types => Self::Cone,
+            Self::Blocks => Self::Cone,
             Self::Cone => Self::List,
+            // Space by type is not one of the folder views: it has its own key, and F4 leaves it.
+            Self::Types => Self::List,
         }
     }
 }
@@ -754,6 +757,8 @@ pub struct Explorer {
     pub tm_entries: Vec<Entry>,
     /// The by-type view's scan of the active tab's folder.
     pub types: crate::types::Types,
+    /// The view Space by type was opened from, to go back to.
+    before_types: ViewMode,
     /// The cone tree view's reading of the active tab's folder.
     pub cone: crate::cone::Cone,
     tm_rx: Option<Receiver<Result<Vec<Entry>, String>>>,
@@ -779,6 +784,7 @@ impl Explorer {
             tm_root: None,
             tm_entries: Vec::new(),
             types: Default::default(),
+            before_types: ViewMode::List,
             cone: Default::default(),
             tm_rx: None,
             batch: None,
@@ -1159,6 +1165,14 @@ impl Explorer {
             }
             Action::SetView(mode) => self.set_view(mode),
             Action::CycleView => self.set_view(self.view.next()),
+            Action::ToggleTypes => {
+                if self.view == ViewMode::Types {
+                    self.set_view(self.before_types);
+                } else {
+                    self.before_types = self.view;
+                    self.set_view(ViewMode::Types);
+                }
+            }
             Action::Analyze => {
                 if self.active_tab().cur().is_none() {
                     return Err("open a folder first".into());
@@ -1565,5 +1579,27 @@ mod filter_tests {
         assert!(filter_keeps(&song, "med", true) && !filter_keeps(&report, "med", true));
         assert!(filter_keeps(&data, "fold", true) && !filter_keeps(&song, "fold", true));
         assert!(filter_keeps(&song, "", false));
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn f4_steps_through_the_folder_views_and_by_type_stands_apart() {
+        let mut seen = vec![ViewMode::List];
+        while seen.len() < 6 {
+            seen.push(seen.last().unwrap().next());
+        }
+        assert_eq!(seen, [ViewMode::List, ViewMode::Icons, ViewMode::Treemap, ViewMode::Blocks, ViewMode::Cone, ViewMode::List]);
+        assert_eq!(ViewMode::Types.next(), ViewMode::List);
+
+        let mut ex = Explorer::new();
+        ex.apply(Action::SetView(ViewMode::Blocks)).unwrap();
+        ex.apply(Action::ToggleTypes).unwrap();
+        assert_eq!(ex.view, ViewMode::Types);
+        ex.apply(Action::ToggleTypes).unwrap();
+        assert_eq!(ex.view, ViewMode::Blocks, "it goes back where it came from");
     }
 }

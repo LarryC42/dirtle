@@ -58,10 +58,11 @@ Every command in Dirtle has a key. Hover any title bar button to see its shortcu
 
 | Key | Does |
 |---|---|
-| **F4** | Next view: list, large icons, treemap, blocks, by type, cone tree |
-| **Esc** in the By type view | Close the list of files |
-| **Ctrl+A** in the By type list | Choose every file of that type |
-| **Ctrl+Delete** in the By type list | Delete the chosen files |
+| **F4** | Next view: list, large icons, treemap, blocks, cone tree |
+| **F6** | Space by type, on or off |
+| **Esc** in Space by type | Close the list of files |
+| **Ctrl+A** in the Space by type list | Choose every file of that type |
+| **Ctrl+Delete** in the Space by type list | Delete the chosen files |
 | **Ctrl+P** | Preview pane |
 | **Ctrl+B** | Quick navs panel |
 | **Ctrl+H** | Show hidden items |

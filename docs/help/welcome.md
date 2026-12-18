@@ -35,7 +35,7 @@ Press **F1** at any time to open this help. Press **Esc** to close it.
 - [Moving around](navigation.md)
 - [The filter box and typed paths](filter.md)
 - [Quick navs](quick-navs.md)
-- [Views: list, large icons, treemap, blocks, by type, cone tree](views.md)
+- [Views: list, large icons, treemap, blocks, cone tree, and space by type](views.md)
 - [Folder sizes and the treemap](folder-sizes.md)
 - [Working with files](files.md)
 - [The preview pane](preview.md)

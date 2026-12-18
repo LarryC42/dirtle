@@ -53,7 +53,8 @@ The preview on the right shows each picture as you pass it. For other files it s
 1. Press **F4**. The list becomes large icons, with a thumbnail for each picture.
 2. Press **F4** again. Now you see the treemap, where bigger items take more room.
 3. Press **F4** again. Now the folder is a city of blocks, where bigger items stand taller.
-4. Keep pressing **F4** to see sizes by file type and the 3D cone tree, and then the list again.
+4. Press **F4** again for the 3D cone tree, and once more to return to the list.
+5. Press **F6** to see which kinds of file take the space. Press **F6** again to come back.
 
 ## What you learned
 
