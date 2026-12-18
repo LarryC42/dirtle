@@ -46,7 +46,7 @@ fn handle(ex: &Ex, msg: &Value) -> Option<Value> {
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "filemanager", "version": env!("CARGO_PKG_VERSION")}
+            "serverInfo": {"name": "dirtle", "version": env!("CARGO_PKG_VERSION")}
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tool_defs()})),

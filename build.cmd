@@ -9,11 +9,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
-copy /Y "target\release\filemanager.exe" "%~dp0filemanager.exe" >nul
+copy /Y "target\release\dirtle.exe" "%~dp0dirtle.exe" >nul
 if errorlevel 1 (
     echo Copy failed.
     exit /b 1
 )
 
-echo Built %~dp0filemanager.exe
+echo Built %~dp0dirtle.exe
 endlocal

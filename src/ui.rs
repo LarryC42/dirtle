@@ -32,6 +32,9 @@ pub struct Gui {
     radial: Option<egui::Pos2>,
     /// Each tab's rectangle as last drawn, for hover.
     tab_rects: Vec<egui::Rect>,
+    /// The app logo, for the title bar and the About box.
+    logo: egui::TextureHandle,
+    about: bool,
     /// Folder and focused row as last drawn; a change scrolls the focused row into view.
     last_focus: Option<(Option<PathBuf>, Option<usize>)>,
     toast: Option<(String, bool, Instant)>,
@@ -52,20 +55,37 @@ pub struct Gui {
 }
 
 /// Opens the window. `ex` may also be driven by the MCP server on another thread.
+/// The app icon, decoded from dirtle.ico (the same file the executable embeds).
+fn app_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../dirtle.ico")).ok()?.to_rgba8();
+    Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
+}
+
 pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0])
-            .with_title("File Manager")
-            .with_decorations(false),
-        ..Default::default()
-    };
+    let icon = app_icon();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1100.0, 700.0])
+        .with_title("Dirtle")
+        .with_decorations(false);
+    if let Some(icon) = icon.clone() {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
-        "File Manager",
+        "Dirtle",
         options,
         Box::new(move |cc| {
             // Lets `file://` image URIs load and decode (thumbnails in the preview pane).
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            // The logo for the title bar and the About box.
+            let logo = match &icon {
+                Some(i) => cc.egui_ctx.load_texture(
+                    "dirtle-logo",
+                    egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba),
+                    egui::TextureOptions::LINEAR,
+                ),
+                None => cc.egui_ctx.load_texture("dirtle-logo", egui::ColorImage::example(), Default::default()),
+            };
             Ok(Box::new(Gui {
                 ex,
                 prompt: Prompt::None,
@@ -74,6 +94,8 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 last_focus: None,
                 radial: None,
                 tab_rects: Vec::new(),
+                logo,
+                about: false,
                 toast: None,
                 preview: true,
                 navs: NavStore::load(),
@@ -212,6 +234,7 @@ enum Icon {
     Maximise,
     Restore,
     Launch,
+    Info,
 }
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
@@ -339,6 +362,10 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
             line((0.4, 0.6), (0.88, 0.12));
             line((0.5, 0.12), (0.88, 0.12));
             line((0.88, 0.12), (0.88, 0.5));
+        }
+        Icon::Info => {
+            line((0.5, 0.42), (0.5, 0.84));
+            p.circle_filled(r.min + egui::vec2(0.5 * r.width(), 0.2 * r.height()), 1.5, color);
         }
         Icon::Grid => {
             for (x, y) in [(0.12, 0.12), (0.56, 0.12), (0.12, 0.56), (0.56, 0.56)] {
@@ -1311,7 +1338,8 @@ impl eframe::App for Gui {
         egui::Panel::top("titlebar").show(ui, |ui| {
             let maximised = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
             ui.horizontal(|ui| {
-                ui.strong("File Manager");
+                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(18.0, 18.0)));
+                ui.strong("Dirtle");
                 ui.separator();
                 let t = ex.active_tab();
                 if icon_button(ui, Icon::Sidebar, "Quick navs panel", "Ctrl+B", true, self.navs_open).clicked() {
@@ -1369,6 +1397,9 @@ impl eframe::App for Gui {
                 ui.separator();
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
                     self.preview = !self.preview;
+                }
+                if icon_button(ui, Icon::Info, "About Dirtle", "", true, self.about).clicked() {
+                    self.about = !self.about;
                 }
                 let drag_w = (ui.available_width() - 3.0 * 46.0).max(0.0);
                 let (_, drag) = ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::click_and_drag());
@@ -1681,6 +1712,26 @@ impl eframe::App for Gui {
                     });
                 });
         });
+
+        // About box, from the title bar.
+        if self.about {
+            let mut open = self.about;
+            egui::Window::new("About Dirtle")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(64.0, 64.0)));
+                        ui.vertical(|ui| {
+                            ui.heading("Dirtle");
+                            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                            ui.label("A fast, multi-tab file explorer.");
+                        });
+                    });
+                });
+            self.about = open;
+        }
 
         // The right-click dial. Its picks do what the matching toolbar button does.
         if let Some(at) = self.radial {

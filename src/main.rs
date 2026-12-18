@@ -1,9 +1,9 @@
 //! A fast, multi-tab file explorer built with egui, with an MCP server for automation.
 //!
 //! Modes:
-//! - `filemanager`            open the window
-//! - `filemanager --mcp`      MCP server on stdin/stdout, no window
-//! - `filemanager --mcp --show`  MCP server, and the window mirrors its state
+//! - `dirtle`            open the window
+//! - `dirtle --mcp`      MCP server on stdin/stdout, no window
+//! - `dirtle --mcp --show`  MCP server, and the window mirrors its state
 //!
 //! This is a GUI-subsystem program on Windows, so it never opens a console window.
 //! `--mcp` still works: piped stdio is used as-is, and if the process was started
