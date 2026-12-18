@@ -1,6 +1,7 @@
 //! egui front end. It only draws `Explorer` state and turns user input into `Action`s.
 
 use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, Visibility};
+use crate::navs::{Nav, NavStore};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
 use std::path::PathBuf;
@@ -27,6 +28,15 @@ pub struct Gui {
     toast: Option<(String, bool, Instant)>,
     /// The large preview pane beside the list.
     preview: bool,
+    navs: NavStore,
+    /// The quick-navs panel on the left.
+    navs_open: bool,
+    nav_filter: String,
+    /// Index into the visible (filtered) nav list.
+    nav_focus: Option<usize>,
+    /// True when the nav filter has focus (Tab switches between the two filters).
+    nav_focused: bool,
+    nav_scroll: bool,
 }
 
 /// Opens the window. `ex` may also be driven by the MCP server on another thread.
@@ -50,6 +60,12 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 scroll_to_focus: false,
                 toast: None,
                 preview: true,
+                navs: NavStore::load(),
+                navs_open: true,
+                nav_filter: String::new(),
+                nav_focus: Some(0),
+                nav_focused: false,
+                nav_scroll: false,
             }))
         }),
     )
@@ -57,6 +73,10 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
 
 fn filter_id() -> egui::Id {
     egui::Id::unique("filter-box")
+}
+
+fn nav_filter_id() -> egui::Id {
+    egui::Id::unique("nav-filter-box")
 }
 
 fn fmt_time(t: Option<SystemTime>) -> String {
@@ -119,6 +139,7 @@ enum Icon {
     List,
     Treemap,
     Preview,
+    Sidebar,
 }
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
@@ -231,6 +252,10 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
                 st,
             ));
         }
+        Icon::Sidebar => {
+            rect((0.12, 0.18), (0.88, 0.82));
+            line((0.38, 0.18), (0.38, 0.82));
+        }
         Icon::Treemap => {
             rect((0.15, 0.15), (0.55, 0.55));
             rect((0.6, 0.15), (0.85, 0.5));
@@ -262,6 +287,40 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bo
             ui.weak(format!("Shortcut: {keys}"));
         }
     })
+}
+
+/// Target index for a list movement key (arrows, Home/End, PageUp/PageDown), or None.
+/// Shift is accepted too, so callers can extend a selection with the same keys.
+fn list_move(ctx: &egui::Context, base: isize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len as isize - 1;
+    ctx.input_mut(|i| {
+        let mut key = |k: Key| i.consume_key(Modifiers::NONE, k) || i.consume_key(Modifiers::SHIFT, k);
+        let target = if key(Key::Home) {
+            0
+        } else if key(Key::End) {
+            last
+        } else if key(Key::ArrowDown) {
+            (base + 1).min(last)
+        } else if key(Key::ArrowUp) {
+            (base - 1).max(0)
+        } else if key(Key::PageDown) {
+            (base + PAGE_ROWS).min(last)
+        } else if key(Key::PageUp) {
+            (base - PAGE_ROWS).max(0)
+        } else {
+            return None;
+        };
+        Some(target as usize)
+    })
+}
+
+/// Indices into `all` whose names contain `query` (case ignored).
+fn visible_navs(all: &[Nav], query: &str) -> Vec<usize> {
+    let q = query.to_lowercase();
+    (0..all.len()).filter(|&i| q.is_empty() || all[i].name.to_lowercase().contains(&q)).collect()
 }
 
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp"];
@@ -467,13 +526,20 @@ fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt) -> Option<Action> {
     }
 }
 
-/// Keyboard handling. The filter box always has focus, so navigation keys are taken
-/// before it sees them. Backspace goes up only while the filter is empty.
-fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &mut String, scroll: &mut bool) -> Vec<Action> {
+/// Keyboard handling for the folder list. Global shortcuts always apply; list keys apply
+/// only when `dir_keys` is set (the quick-navs list takes them otherwise).
+fn keys(
+    ctx: &egui::Context,
+    ex: &Explorer,
+    prompt: &mut Prompt,
+    filter_edit: &mut String,
+    scroll: &mut bool,
+    dir_keys: bool,
+) -> Vec<Action> {
     let mut out = Vec::new();
     let dialog_open = !matches!(prompt, Prompt::None);
 
-    let (ctrl_n, ctrl_t, ctrl_w, ctrl_tab, ctrl_f, ctrl_h, ctrl_m) = ctx.input_mut(|i| {
+    let (ctrl_n, ctrl_t, ctrl_w, ctrl_tab, ctrl_f, ctrl_h, f4) = ctx.input_mut(|i| {
         (
             i.consume_key(Modifiers::CTRL, Key::N),
             i.consume_key(Modifiers::CTRL, Key::T),
@@ -481,7 +547,7 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
             i.consume_key(Modifiers::CTRL, Key::Tab),
             i.consume_key(Modifiers::CTRL, Key::F),
             i.consume_key(Modifiers::CTRL, Key::H),
-            i.consume_key(Modifiers::CTRL, Key::M),
+            i.consume_key(Modifiers::NONE, Key::F4),
         )
     });
     if ctrl_n && !dialog_open {
@@ -502,7 +568,7 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
     if ctrl_h {
         out.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
     }
-    if ctrl_m {
+    if f4 {
         out.push(Action::SetView(!ex.treemap));
     }
     if dialog_open {
@@ -512,22 +578,11 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
         return out;
     }
 
-    let mods = ctx.input(|i| i.modifiers);
-    let filter_empty = filter_edit.is_empty();
-    let t = ex.active_tab();
-
-    if !filter_empty && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        filter_edit.clear();
-        out.push(Action::SetFilter(String::new()));
-    }
-
-    let (alt_left, alt_right, alt_up, enter, f2, f5) = ctx.input_mut(|i| {
+    let (alt_left, alt_right, alt_up, f5) = ctx.input_mut(|i| {
         (
             i.consume_key(Modifiers::ALT, Key::ArrowLeft),
             i.consume_key(Modifiers::ALT, Key::ArrowRight),
             i.consume_key(Modifiers::ALT, Key::ArrowUp),
-            i.consume_key(Modifiers::NONE, Key::Enter),
-            i.consume_key(Modifiers::NONE, Key::F2),
             i.consume_key(Modifiers::NONE, Key::F5),
         )
     });
@@ -543,35 +598,28 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
     if f5 {
         out.push(Action::Refresh);
     }
+    if !dir_keys {
+        return out;
+    }
 
-    // Movement within the list. A row is always focused, so these always have a base.
-    let len = t.view.len();
-    if len > 0 {
-        let last = len as isize - 1;
-        let base = t.focus.map(|f| f as isize).unwrap_or(0);
-        let shift = mods.shift;
-        let target = ctx.input_mut(|i| {
-            let mut key = |k: Key| i.consume_key(Modifiers::NONE, k) || i.consume_key(Modifiers::SHIFT, k);
-            if key(Key::Home) {
-                Some(0)
-            } else if key(Key::End) {
-                Some(last)
-            } else if key(Key::ArrowDown) {
-                Some((base + 1).min(last))
-            } else if key(Key::ArrowUp) {
-                Some((base - 1).max(0))
-            } else if key(Key::PageDown) {
-                Some((base + PAGE_ROWS).min(last))
-            } else if key(Key::PageUp) {
-                Some((base - PAGE_ROWS).max(0))
-            } else {
-                None
-            }
-        });
-        if let Some(index) = target {
-            out.push(Action::SelectRow { index: index as usize, ctrl: false, shift });
-            *scroll = true;
-        }
+    let mods = ctx.input(|i| i.modifiers);
+    let filter_empty = filter_edit.is_empty();
+    let t = ex.active_tab();
+
+    if !filter_empty && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        filter_edit.clear();
+        out.push(Action::SetFilter(String::new()));
+    }
+
+    let (enter, f2) = ctx.input_mut(|i| {
+        (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::F2))
+    });
+
+    // A row is always focused when the list has rows, so movement has a base.
+    let base = t.focus.map(|f| f as isize).unwrap_or(0);
+    if let Some(index) = list_move(ctx, base, t.view.len()) {
+        out.push(Action::SelectRow { index, ctrl: false, shift: mods.shift });
+        *scroll = true;
     }
 
     let focused = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei]);
@@ -608,32 +656,172 @@ fn keys(ctx: &egui::Context, ex: &Explorer, prompt: &mut Prompt, filter_edit: &m
     out
 }
 
+impl Gui {
+    /// Keys for the quick-navs list (when its filter has focus): movement, Enter to go, Delete to remove.
+    fn nav_keys(&mut self, ctx: &egui::Context, all: &[Nav], visible: &[usize], menu: &mut Vec<Action>) {
+        if !self.nav_filter.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.nav_filter.clear();
+            self.nav_focus = Some(0);
+        }
+        let base = self.nav_focus.unwrap_or(0) as isize;
+        if let Some(vi) = list_move(ctx, base, visible.len()) {
+            self.nav_focus = Some(vi);
+            self.nav_scroll = true;
+        }
+        let focused = self.nav_focus.and_then(|vi| visible.get(vi)).copied();
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+            && let Some(ai) = focused {
+                menu.push(Action::Navigate(all[ai].path.clone()));
+                // Enter hands the keyboard back to the folder list.
+                self.nav_focused = false;
+            }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+            && let Some(ai) = focused {
+                self.remove_nav(ai);
+            }
+    }
+
+    /// Removes the user nav at `index` into the combined list. Built-in navs are not removable.
+    fn remove_nav(&mut self, index: usize) {
+        let builtin = self.navs.builtin.len();
+        if index < builtin {
+            self.toast = Some(("Built-in locations cannot be removed".into(), true, Instant::now()));
+            return;
+        }
+        let name = self.navs.user.get(index - builtin).map(|n| n.name.clone()).unwrap_or_default();
+        match self.navs.remove_user(index - builtin) {
+            Ok(()) => self.toast = Some((format!("Removed {name}"), false, Instant::now())),
+            Err(e) => self.toast = Some((e, true, Instant::now())),
+        }
+    }
+
+    /// The quick-navs panel: a filter, then the navs. Clicking a nav goes there.
+    fn nav_panel(&mut self, ui: &mut egui::Ui, all: &[Nav], menu: &mut Vec<Action>, current: Option<PathBuf>) {
+        ui.horizontal(|ui| {
+            ui.strong("Quick navs");
+            if icon_button(ui, Icon::Plus, "Add current folder to quick navs", "Ctrl+D", current.is_some(), false).clicked()
+                && let Some(p) = current {
+                    let shown = p.display().to_string();
+                    match self.navs.add_user(p) {
+                        Ok(()) => self.toast = Some((format!("Added {shown}"), false, Instant::now())),
+                        Err(e) => self.toast = Some((e, true, Instant::now())),
+                    }
+                }
+        });
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut self.nav_filter)
+                .id(nav_filter_id())
+                .desired_width(f32::INFINITY)
+                .hint_text("Filter navs"),
+        );
+        if edit.changed() {
+            // A new filter starts on the first nav, as the folder list does.
+            self.nav_focus = Some(0);
+        }
+        let visible = visible_navs(all, &self.nav_filter);
+        let focus = self.nav_focus.filter(|&f| f < visible.len()).or(if visible.is_empty() { None } else { Some(0) });
+        self.nav_focus = focus;
+
+        let mut remove: Option<usize> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (vi, &ai) in visible.iter().enumerate() {
+                let nav = &all[ai];
+                let text = if nav.user { format!("★ {}", nav.name) } else { nav.name.clone() };
+                let resp = ui.selectable_label(focus == Some(vi), text);
+                if focus == Some(vi) && std::mem::take(&mut self.nav_scroll) {
+                    resp.scroll_to_me(None);
+                }
+                if resp.clicked() {
+                    self.nav_focus = Some(vi);
+                    self.nav_focused = true;
+                    menu.push(Action::Navigate(nav.path.clone()));
+                }
+                if nav.user {
+                    resp.context_menu(|ui| {
+                        if ui.button("Remove").clicked() {
+                            remove = Some(ai);
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(ai) = remove {
+            self.remove_nav(ai);
+        }
+    }
+}
+
 impl eframe::App for Gui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let mut guard = self.ex.lock().unwrap();
+        let shared = self.ex.clone();
+        let mut guard = shared.lock().unwrap();
         guard.poll();
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P)) {
-            self.preview = !self.preview;
-        }
 
         // The filter box mirrors the tab's filter. Navigation clears the tab's filter, so the box clears too.
         if self.filter_edit != guard.active_tab().filter {
             self.filter_edit = guard.active_tab().filter.clone();
         }
 
-        let mut scroll = std::mem::take(&mut self.scroll_to_focus);
-        let mut actions: Vec<Action> = keys(&ctx, &guard, &mut self.prompt, &mut self.filter_edit, &mut scroll);
-        self.scroll_to_focus = scroll;
-        let ex: &Explorer = &guard;
-        let mut menu: Vec<Action> = Vec::new();
-        let busy = ex.is_busy();
-
-        // The filter box always has focus unless a dialog or another widget is being edited.
-        let nothing_focused = ctx.memory(|m| m.focused().is_none());
-        if nothing_focused && matches!(self.prompt, Prompt::None) {
-            ctx.memory_mut(|m| m.request_focus(filter_id()));
+        // Global toggles.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::B)) {
+            self.navs_open = !self.navs_open;
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::P)) {
+            self.preview = !self.preview;
+        }
+        let current = guard.active_tab().cur().clone();
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::D))
+            && let Some(p) = current.clone() {
+                let shown = p.display().to_string();
+                match self.navs.add_user(p) {
+                    Ok(()) => self.toast = Some((format!("Added {shown}"), false, Instant::now())),
+                    Err(e) => self.toast = Some((e, true, Instant::now())),
+                }
+            }
+
+        // Tab / Shift+Tab switch between the quick-navs filter and the folder filter.
+        let tab_key = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::SHIFT, Key::Tab));
+        if tab_key && matches!(self.prompt, Prompt::None) {
+            self.nav_focused = !self.nav_focused;
+            if self.nav_focused {
+                self.navs_open = true;
+            }
+        }
+        // Whichever filter the user clicked owns the keyboard.
+        let focused = ctx.memory(|m| m.focused());
+        if !tab_key {
+            if focused == Some(nav_filter_id()) {
+                self.nav_focused = true;
+            } else if focused == Some(filter_id()) {
+                self.nav_focused = false;
+            }
+        }
+        if !self.navs_open {
+            self.nav_focused = false;
+        }
+        // One of the two filters always has focus; Tab moves it between them.
+        if matches!(self.prompt, Prompt::None) {
+            let want = if self.nav_focused { nav_filter_id() } else { filter_id() };
+            let is_filter = focused.is_none() || focused == Some(filter_id()) || focused == Some(nav_filter_id());
+            if (is_filter || tab_key) && focused != Some(want) {
+                ctx.memory_mut(|m| m.request_focus(want));
+            }
+        }
+
+        let all = self.navs.all();
+        let visible = visible_navs(&all, &self.nav_filter);
+        let mut scroll = std::mem::take(&mut self.scroll_to_focus);
+        let mut actions: Vec<Action> =
+            keys(&ctx, &guard, &mut self.prompt, &mut self.filter_edit, &mut scroll, !self.nav_focused);
+        self.scroll_to_focus = scroll;
+        let mut menu: Vec<Action> = Vec::new();
+        if self.nav_focused && self.navs_open && matches!(self.prompt, Prompt::None) {
+            self.nav_keys(&ctx, &all, &visible, &mut menu);
+        }
+        let ex: &Explorer = &guard;
+        let busy = ex.is_busy();
 
         // --- Tab strip
         egui::Panel::top("tabs").show(ui, |ui| {
@@ -658,7 +846,7 @@ impl eframe::App for Gui {
             });
         });
 
-        // --- Filter (first, always focused), navigation, and the current path
+        // --- Folder filter (first, focused by default), navigation, and the current path
         egui::Panel::top("nav").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let filter = ui.add(
@@ -669,6 +857,9 @@ impl eframe::App for Gui {
                 );
                 if filter.changed() {
                     menu.push(Action::SetFilter(self.filter_edit.clone()));
+                }
+                if icon_button(ui, Icon::Sidebar, "Quick navs panel", "Ctrl+B", true, self.navs_open).clicked() {
+                    self.navs_open = !self.navs_open;
                 }
                 ui.separator();
                 let t = ex.active_tab();
@@ -723,14 +914,14 @@ impl eframe::App for Gui {
                     menu.push(Action::Delete(ex.targets()));
                 }
                 ui.separator();
-                if icon_button(ui, Icon::Eye, "Show hidden files and folders", "Ctrl+H", true, ex.vis.hidden).clicked() {
+                if icon_button(ui, Icon::Eye, "Show hidden files and folders (also dot-folders and .gitignore'd items)", "Ctrl+H", true, ex.vis.hidden).clicked() {
                     menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                if icon_button(ui, Icon::List, "List view", "Ctrl+M", true, !ex.treemap).clicked() && ex.treemap {
+                if icon_button(ui, Icon::List, "List view", "F4", true, !ex.treemap).clicked() && ex.treemap {
                     menu.push(Action::SetView(false));
                 }
-                if icon_button(ui, Icon::Treemap, "Treemap view", "Ctrl+M", true, ex.treemap).clicked() && !ex.treemap {
+                if icon_button(ui, Icon::Treemap, "Treemap view", "F4", true, ex.treemap).clicked() && !ex.treemap {
                     menu.push(Action::SetView(true));
                 }
                 ui.separator();
@@ -761,6 +952,9 @@ impl eframe::App for Gui {
                 if let Some((cut, _)) = &ex.clipboard {
                     text += &format!(" · clipboard: {}", if *cut { "cut" } else { "copy" });
                 }
+                if !t.ignores.is_empty() && !ex.vis.hidden {
+                    text += " · .gitignore applied";
+                }
                 let pending = ex.analyzing();
                 if pending > 0 {
                     text += &format!(" · sizing {pending} folder(s)…");
@@ -777,6 +971,18 @@ impl eframe::App for Gui {
                 }
             });
         });
+
+        // --- Quick navs (left, collapsible)
+        if self.navs_open {
+            let current = ex.active_tab().cur().clone();
+            egui::Panel::left("navs")
+                .resizable(true)
+                .default_size(210.0)
+                .min_size(160.0)
+                .show(ui, |ui| {
+                    self.nav_panel(ui, &all, &mut menu, current);
+                });
+        }
 
         // --- Large preview of the selected item, beside the list
         if self.preview {
@@ -841,13 +1047,25 @@ impl eframe::App for Gui {
 
             builder
                 .header(22.0, |mut header| {
+                    // The whole heading cell is the click target, not just the text.
                     let mut sort_btn = |ui: &mut egui::Ui, key: SortKey, label: &str| {
-                        let arrow = match (header_sort == key, header_asc) {
+                        let rect = ui.max_rect();
+                        let resp = ui.interact(rect, ui.scope_id().with(label), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                        }
+                        let active = header_sort == key;
+                        let arrow = match (active, header_asc) {
                             (true, true) => " ▲",
                             (true, false) => " ▼",
                             _ => "",
                         };
-                        if ui.selectable_label(header_sort == key, format!("{label}{arrow}")).clicked() {
+                        let mut text = RichText::new(format!("{label}{arrow}"));
+                        if active {
+                            text = text.strong();
+                        }
+                        ui.add(egui::Label::new(text).selectable(false));
+                        if resp.clicked() {
                             menu.push(Action::Sort(key));
                         }
                     };

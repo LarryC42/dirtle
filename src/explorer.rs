@@ -1,7 +1,9 @@
 //! Core file-explorer state and operations. No GUI code here: the egui window
 //! and the MCP server both drive this same `Explorer`.
 
+use crate::rules;
 use crate::scan::{self, Batch, RawEntry};
+use ignore::gitignore::Gitignore;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -51,8 +53,9 @@ pub struct Visibility {
 }
 
 impl Visibility {
-    fn shows(&self, e: &Entry) -> bool {
-        e.is_parent || self.hidden || !e.is_hidden()
+    /// Hidden items show when `hidden` is set. Otherwise they and `.gitignore`d items are left out.
+    fn shows(&self, e: &Entry, ignored: bool) -> bool {
+        e.is_parent || self.hidden || (!e.is_hidden() && !ignored)
     }
 }
 
@@ -214,6 +217,8 @@ pub struct Tab {
     /// Refresh collects into here and swaps at the end, so the list does not blank out.
     staging: Option<Vec<Entry>>,
     pub pending_select: Option<PathBuf>,
+    /// `.gitignore` matchers for this folder; empty outside a git repository.
+    pub ignores: Vec<Gitignore>,
 }
 
 impl Tab {
@@ -234,6 +239,7 @@ impl Tab {
             rx: None,
             staging: None,
             pending_select: None,
+            ignores: Vec::new(),
         }
     }
 
@@ -285,6 +291,7 @@ impl Tab {
     /// listing completes (used by refresh); otherwise rows stream in as they are read.
     fn request_load(&mut self, replace: bool) {
         let loc = self.cur().clone();
+        self.ignores = loc.as_deref().map(rules::for_dir).unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         let mut head = Vec::new();
         head.extend(parent_entry(&loc));
@@ -342,6 +349,11 @@ impl Tab {
         (changed, finished)
     }
 
+    /// True when this folder's `.gitignore` rules ignore `e`.
+    pub fn is_ignored(&self, e: &Entry) -> bool {
+        rules::is_ignored(&self.ignores, &e.path, e.is_dir)
+    }
+
     /// Rebuilds `view` from `entries` using the filter, visibility and sort. `sizes` must
     /// already be locked by the caller, so no lock is taken here.
     pub fn rebuild_view(&mut self, sizes: &HashMap<PathBuf, u64>, vis: Visibility) {
@@ -352,7 +364,7 @@ impl Tab {
         let mut view: Vec<usize> = (0..entries.len())
             .filter(|&i| {
                 let e = &entries[i];
-                e.is_parent || (vis.shows(e) && (q.is_empty() || e.name.to_lowercase().contains(&q)))
+                e.is_parent || (vis.shows(e, self.is_ignored(e)) && (q.is_empty() || e.name.to_lowercase().contains(&q)))
             })
             .collect();
         let (key, asc) = (self.sort, self.ascending);
@@ -671,7 +683,7 @@ impl Explorer {
             .treemap_entries()
             .iter()
             .enumerate()
-            .filter(|(_, e)| !e.is_parent && self.vis.shows(e))
+            .filter(|(_, e)| !e.is_parent && self.vis.shows(e, self.active_tab().is_ignored(e)))
             .filter_map(|(i, e)| {
                 let s = entry_size(e, &sizes);
                 (s > 0).then_some((i, s))
@@ -962,6 +974,7 @@ impl Explorer {
                 t.focus = None;
                 t.selected.clear();
                 self.rebuild_active();
+                self.select_first_real();
             }
             Action::SetVisibility(vis) => {
                 self.vis = vis;
@@ -1044,6 +1057,17 @@ impl Explorer {
             }
         }
         Ok(())
+    }
+
+    /// After a filter change the first real entry (not "..") is selected, if there is one.
+    fn select_first_real(&mut self) {
+        let t = self.active_mut();
+        if let Some(vi) = t.view.iter().position(|&ei| !t.entries[ei].is_parent) {
+            let p = t.entries[t.view[vi]].path.clone();
+            t.focus = Some(vi);
+            t.anchor = Some(vi);
+            t.selected = BTreeSet::from([p]);
+        }
     }
 
     fn rebuild_active(&mut self) {
@@ -1207,10 +1231,10 @@ mod tests {
             is_parent: false,
         };
         let off = Visibility::default();
-        assert!(!off.shows(&mk(".git", false)));
-        assert!(!off.shows(&mk("sys", true)));
-        assert!(Visibility { hidden: true }.shows(&mk(".git", false)));
-        assert!(Visibility { hidden: true }.shows(&mk("sys", true)));
+        assert!(!off.shows(&mk(".git", false), false));
+        assert!(!off.shows(&mk("sys", true), false));
+        assert!(Visibility { hidden: true }.shows(&mk(".git", false), false));
+        assert!(Visibility { hidden: true }.shows(&mk("sys", true), false));
     }
 
     /// Drains background listings the way the UI does each frame.
@@ -1245,7 +1269,11 @@ mod tests {
         assert!(parent_row_selected(&ex), "after navigating into a folder");
         ex.apply(Action::SetFilter("f".into())).unwrap();
         settle(&mut ex);
-        assert!(parent_row_selected(&ex), "after a filter change");
+        // A filter change selects the first real entry, not "..".
+        let t = ex.active_tab();
+        let first_real = t.view.iter().position(|&ei| !t.entries[ei].is_parent);
+        assert_eq!(t.focus, first_real, "after a filter change");
+        assert_eq!(t.selected.len(), 1);
         ex.apply(Action::Navigate(Some(child.clone()))).unwrap();
         settle(&mut ex);
         assert!(parent_row_selected(&ex), "after navigating into a subfolder");

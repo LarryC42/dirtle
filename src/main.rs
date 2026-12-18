@@ -18,6 +18,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod explorer;
+mod navs;
+mod rules;
 mod mcp;
 mod scan;
 mod ui;
