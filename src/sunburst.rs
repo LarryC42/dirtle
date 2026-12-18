@@ -46,12 +46,13 @@ pub struct Slice {
 const THIN: f32 = 0.004;
 
 /// Lays out the two rings. Kinds go round in order of size; so do the extensions in each.
-pub fn slices(segs: &[Seg]) -> Vec<Slice> {
-    let total: u64 = segs.iter().map(|s| s.bytes).sum();
+/// With `only`, that kind alone fills both rings, so its small extensions get room.
+pub fn slices(segs: &[Seg], only: Option<usize>) -> Vec<Slice> {
+    let total: u64 = segs.iter().filter(|s| only.is_none_or(|k| s.kind == k)).map(|s| s.bytes).sum();
     if total == 0 {
         return Vec::new();
     }
-    let mut kinds: Vec<(usize, u64)> = (0..DISTRICTS.len()).map(|k| (k, segs.iter().filter(|s| s.kind == k).map(|s| s.bytes).sum())).filter(|k| k.1 > 0).collect();
+    let mut kinds: Vec<(usize, u64)> = (0..DISTRICTS.len()).filter(|k| only.is_none_or(|o| o == *k)).map(|k| (k, segs.iter().filter(|s| s.kind == k).map(|s| s.bytes).sum())).filter(|k| k.1 > 0).collect();
     kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut out = Vec::new();
     let mut at = 0u64;
@@ -117,11 +118,13 @@ pub struct State {
     turning: bool,
     since: Instant,
     count: usize,
+    /// The kind shown alone, after its slice in the inner ring was clicked.
+    focus: Option<usize>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { spin: 0.0, turning: false, since: Instant::now(), count: usize::MAX }
+        Self { spin: 0.0, turning: false, since: Instant::now(), count: usize::MAX, focus: None }
     }
 }
 
@@ -158,12 +161,15 @@ fn backdrop(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-fn describe(ui: &mut egui::Ui, what: What, bytes: u64, files: usize, total: u64, segs: &[Seg]) {
+fn describe(ui: &mut egui::Ui, what: What, bytes: u64, files: usize, total: u64, segs: &[Seg], kind_hint: &str) {
     let share = format!("{:.1}% of the space here", bytes as f64 / total.max(1) as f64 * 100.0);
     match what {
         What::Kind(k) => {
             ui.strong(DISTRICTS[k]);
             ui.weak(format!("{files} files · {} · {share}", fmt_size(bytes)));
+            if !kind_hint.is_empty() {
+                ui.weak(kind_hint);
+            }
         }
         What::Ext(i) => {
             ui.strong(&segs[i].label);
@@ -225,14 +231,20 @@ pub fn sunburst(ui: &mut egui::Ui, segs: &[Seg], picked: Option<usize>, st: &mut
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     backdrop(&painter, rect);
-    let all = slices(segs);
+    // A kind shown alone stays so only while it still has files.
+    st.focus = st.focus.filter(|k| segs.iter().any(|s| s.kind == *k && s.bytes > 0));
+    let focus = st.focus;
+    let all = slices(segs, focus);
     let mut out = Out { resp, hovered: None };
     if all.is_empty() {
         painter.text(rect.center(), Align2::CENTER_CENTER, empty, egui::FontId::proportional(15.0), theme::TEXT_WEAK);
         return out;
     }
-    let total: u64 = segs.iter().map(|s| s.bytes).sum();
-    let grow = st.grow(segs.len(), ui.ctx());
+    // `whole` is everything in the folder; `total` is what this picture shows.
+    let whole: u64 = segs.iter().map(|s| s.bytes).sum();
+    let shown = || segs.iter().filter(|s| focus.is_none_or(|k| s.kind == k));
+    let total: u64 = shown().map(|s| s.bytes).sum();
+    let grow = st.grow(segs.len() * 16 + focus.map_or(0, |k| k + 1), ui.ctx());
     if out.resp.drag_started_by(egui::PointerButton::Primary) {
         st.turning = true;
     }
@@ -387,20 +399,49 @@ pub fn sunburst(ui: &mut egui::Ui, segs: &[Seg], picked: Option<usize>, st: &mut
         painter.text(at + egui::vec2(0.0, 1.0), Align2::CENTER_CENTER, &name, egui::FontId::proportional(font), Color32::from_black_alpha(150));
         painter.text(at, Align2::CENTER_CENTER, &name, egui::FontId::proportional(font), Color32::WHITE);
         if two {
-            let sub = if s.ring == 0 { format!("{:.0}%", s.bytes as f64 / total as f64 * 100.0) } else { fmt_size(s.bytes) };
+            let sub = if s.ring == 0 { format!("{:.0}%", s.bytes as f64 / whole as f64 * 100.0) } else { fmt_size(s.bytes) };
             painter.text(pos + egui::vec2(0.0, 8.0), Align2::CENTER_CENTER, sub, egui::FontId::proportional(10.0), Color32::from_white_alpha(210));
         }
     }
     let hub = p(0.0, 0.0, 0.0);
     painter.text(hub - egui::vec2(0.0, 6.0), Align2::CENTER_CENTER, fmt_size(total), egui::FontId::proportional((radius * 0.075).clamp(11.0, 20.0)), theme::TEXT_STRONG);
-    painter.text(hub + egui::vec2(0.0, 9.0), Align2::CENTER_CENTER, format!("{} files", segs.iter().map(|s| s.files).sum::<usize>()), egui::FontId::proportional(10.5), theme::TEXT_WEAK);
+    painter.text(hub + egui::vec2(0.0, 9.0), Align2::CENTER_CENTER, format!("{} files", shown().map(|s| s.files).sum::<usize>()), egui::FontId::proportional(10.5), theme::TEXT_WEAK);
 
+    // With one kind shown alone, a way back: a button, the inner ring, or the middle.
+    let mut back = false;
+    if let Some(k) = focus {
+        let galley = painter.layout_no_wrap(format!("←  All kinds   ·   showing only {}", DISTRICTS[k]), egui::FontId::proportional(12.5), theme::TEXT_STRONG);
+        let button = Rect::from_min_size(rect.left_top() + egui::vec2(10.0, 10.0), galley.size() + egui::vec2(20.0, 10.0));
+        let over = out.resp.hover_pos().is_some_and(|p| button.contains(p));
+        painter.rect_filled(button, 8.0, if over { theme::SELECT } else { theme::RAISED });
+        painter.rect_stroke(button, 8.0, Stroke::new(1.0, if over { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+        painter.galley(button.min + egui::vec2(10.0, 5.0), galley, theme::TEXT_STRONG);
+        let in_hub = out.resp.hover_pos().is_some_and(|p| {
+            let d = p - centre;
+            (d.x / radius).hypot(d.y / (radius * TILT)) < 0.27
+        });
+        if over || in_hub {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            back = out.resp.clicked();
+        }
+    }
     if let Some(i) = hot {
         let s = &all[i];
-        if let What::Ext(g) = s.what {
-            out.hovered = Some(g);
+        match s.what {
+            What::Ext(g) => out.hovered = Some(g),
+            // The inner ring opens a kind on its own, or goes back when one is open.
+            What::Kind(k) if out.resp.clicked() => {
+                st.focus = if focus.is_some() { None } else { Some(k) };
+                st.spin = 0.0;
+            }
+            _ => {}
         }
-        out.resp = out.resp.on_hover_ui_at_pointer(|ui| describe(ui, s.what, s.bytes, s.files, total, segs));
+        let hint = if focus.is_some() { "Click to go back to all kinds" } else { "Click to look at this kind on its own" };
+        out.resp = out.resp.on_hover_ui_at_pointer(|ui| describe(ui, s.what, s.bytes, s.files, whole, segs, hint));
+    }
+    if back {
+        st.focus = None;
+        st.spin = 0.0;
     }
     out
 }
@@ -545,7 +586,7 @@ pub fn bubbles(ui: &mut egui::Ui, segs: &[Seg], picked: Option<usize>, st: &mut 
     // The bubbles never quite hold still.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     if let Some((what, bytes, files)) = hot {
-        out.resp = out.resp.on_hover_ui_at_pointer(|ui| describe(ui, what, bytes, files, total, segs));
+        out.resp = out.resp.on_hover_ui_at_pointer(|ui| describe(ui, what, bytes, files, total, segs, ""));
     }
     out
 }
@@ -564,7 +605,7 @@ mod tests {
         for k in 0..10 {
             segs.push(seg(&format!(".x{k}"), 7, 100));
         }
-        let all = slices(&segs);
+        let all = slices(&segs, None);
         for ring in 0..2 {
             let mut ring_slices: Vec<&Slice> = all.iter().filter(|s| s.ring == ring).collect();
             ring_slices.sort_by(|a, b| a.from.total_cmp(&b.from));
@@ -583,7 +624,14 @@ mod tests {
         for s in all.iter().filter(|s| matches!(s.what, What::Ext(1) | What::Ext(2))) {
             assert!(s.from >= pictures.from - 1e-6 && s.to <= pictures.to + 1e-6);
         }
-        assert!(slices(&[]).is_empty());
+        assert!(slices(&[], None).is_empty());
+
+        // One kind alone: it fills the inner ring, and its extensions fill the outer one.
+        let other = slices(&segs, Some(7));
+        assert_eq!(other[0].what, What::Kind(7));
+        assert!((other[0].to - other[0].from - 1.0).abs() < 1e-5);
+        assert_eq!(other.iter().filter(|s| matches!(s.what, What::Ext(_))).count(), 10, "the small ones now have room");
+        assert!(slices(&segs, Some(2)).is_empty(), "a kind with nothing in it shows nothing");
     }
 
     #[test]

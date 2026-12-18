@@ -1386,7 +1386,7 @@ impl Gui {
             ui.label(RichText::new(g.label()).size(16.0).strong().color(theme::TEXT_STRONG));
             ui.weak(format!("{} files · {}", g.files.len(), fmt_size(g.bytes)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Close, "Close this list", "", true, false).clicked() {
+                if icon_button(ui, Icon::Close, "Close this list", "Esc", true, false).clicked() {
                     out.push(Action::TypesPick(None));
                 }
                 let any = !self.type_sel.is_empty();
@@ -1880,6 +1880,13 @@ impl eframe::App for Gui {
         let visible = visible_navs(&all, &self.nav_filter);
         let mut scroll = std::mem::take(&mut self.scroll_to_focus);
         let grid_cols = if guard.view == ViewMode::Icons { self.icon_cols } else { 1 };
+        // Esc closes the by-type file list, before anything else gets the key.
+        let close_type_list = !overlay
+            && matches!(self.prompt, Prompt::None)
+            && self.drag.is_none()
+            && guard.view == ViewMode::Types
+            && guard.types.pick.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut actions: Vec<Action> = if overlay {
             Vec::new()
         } else {
@@ -1887,6 +1894,9 @@ impl eframe::App for Gui {
         };
         self.scroll_to_focus = scroll;
         let mut menu: Vec<Action> = Vec::new();
+        if close_type_list {
+            menu.push(Action::TypesPick(None));
+        }
         if self.nav_focused && self.navs_open && matches!(self.prompt, Prompt::None) && !overlay {
             self.nav_keys(&ctx, &all, &visible, &mut menu);
         }

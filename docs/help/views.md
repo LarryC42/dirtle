@@ -81,7 +81,7 @@ The switch beside the heading chooses how the result is drawn. All three show th
 | **Bubbles** | A sphere for each extension, gathered into a larger clear bubble for each kind. | Comparing a few big types |
 | **Blocks** | A tower for each extension. | Seeing every type, however small |
 
-**Sunburst.** A slice is as wide as its share of the space. Extensions too small to draw are gathered into one grey slice for their kind, marked with a count such as **+12**. Drag sideways to turn it. The middle shows the total.
+**Sunburst.** A slice is as wide as its share of the space. Click a kind in the inner ring to see that kind on its own: its extensions then fill the whole outer ring, so the small ones get room. To go back, use the **All kinds** button at the top left, or click the inner ring or the middle. Extensions too small to draw are gathered into one grey slice for their kind, marked with a count such as **+12**. Drag sideways to turn it. The middle shows the total.
 
 ![The sunburst: .pdb, .rlib and .o files take most of the space](../img/types-sunburst.png)
 
@@ -112,7 +112,7 @@ Kinds have their own colours. Extensions in **Other** each get a colour from the
 | Choose every file of this type | **Choose all**, or **Ctrl+A** |
 | Delete the chosen files | The bin button above the list, or **Ctrl+Delete** |
 | Open a file | Double-click it |
-| Close the list | The **X** above it, or click the same extension again |
+| Close the list | **Esc**, the **X** above it, or click the same extension again |
 
 Deleted files go to the Recycle Bin, so you can get them back. The picture updates at once; there is no second scan.
 
