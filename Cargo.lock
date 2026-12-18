@@ -773,9 +773,11 @@ dependencies = [
  "ignore",
  "image",
  "kit-shell",
+ "raw-window-handle",
  "serde_json",
  "trash",
  "windows",
+ "windows-core",
  "windows-sys 0.101.0",
  "winres",
 ]

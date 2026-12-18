@@ -47,6 +47,7 @@ Every command in Dirtle has a key. Hover any title bar button to see its shortcu
 | Key | Does |
 |---|---|
 | **Ctrl+N** | New folder or file |
+| **Ctrl+F** in the New dialog | Switch between folder and file |
 | **F2** | Rename |
 | **Ctrl+X** | Cut, when the filter is empty |
 | **Ctrl+C** | Copy, when the filter is empty |

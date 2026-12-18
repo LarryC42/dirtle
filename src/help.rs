@@ -70,6 +70,7 @@ pub const PICTURES: &[(&str, &[u8])] = pictures![
     "filter.png",
     "help.png",
     "icons.png",
+    "new-dialog.png",
     "overview.png",
     "preview.png",
     "quick-navs.png",
@@ -137,6 +138,8 @@ pub struct Help {
     view: MarkdownView,
     /// Puts the keyboard in the search box on the frame the window opens.
     focus_search: bool,
+    /// How many pages have been opened.
+    visits: u64,
     shots: HashMap<&'static str, Option<egui::TextureHandle>>,
 }
 
@@ -149,6 +152,7 @@ impl Help {
             query: String::new(),
             view: MarkdownView::new().max_width(720.0).base("help"),
             focus_search: false,
+            visits: 0,
             shots: HashMap::new(),
         }
     }
@@ -171,7 +175,9 @@ impl Help {
 
     fn load(&mut self, anchor: Option<&str>) {
         self.view = MarkdownView::new().max_width(720.0).base("help");
-        self.view.set_id_salt(("help page", self.current));
+        // A new salt each time, so a topic always opens at its top and not where it was left.
+        self.visits += 1;
+        self.view.set_id_salt(("help page", self.visits));
         self.view.set_markdown(TOPICS[self.current].text);
         if let Some(a) = anchor {
             self.view.jump_to(&format!("#{a}"));

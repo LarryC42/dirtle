@@ -31,6 +31,12 @@ pub enum Icon {
     Launch,
     Info,
     Help,
+    Folder,
+    File,
+    Accept,
+    Cancel,
+    MoveHere,
+    Link,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -184,6 +190,15 @@ impl Art<'_> {
         self.fill(&[(a + 0.4 * w, d), (a + 0.72 * w, d - 4.2), (c, d - 0.6), (c, d)], (rgb(120, 214, 150), rgb(60, 156, 110)));
     }
 
+    /// A sheet of paper with a folded corner.
+    fn document(&self) {
+        self.fill(&[(4.0, 1.8), (12.4, 1.8), (16.0, 5.4), (16.0, 18.2), (4.0, 18.2)], PAPER);
+        self.fill(&[(12.4, 1.8), (16.0, 5.4), (12.4, 5.4)], (rgb(176, 192, 220), rgb(146, 164, 196)));
+        for (y, end) in [(8.6, 13.6), (11.2, 13.6), (13.8, 11.0)] {
+            self.path(&[(6.4, y), (end, y)], 1.1, SKY.1);
+        }
+    }
+
     /// A monitor on its stand; `screen` is the picture's gradient.
     fn monitor(&self, screen: (Color32, Color32)) {
         self.rrect(8.6, 13.5, 11.4, 16.4, 0.3, STEEL);
@@ -332,6 +347,28 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32, vivid: bo
             a.dot(10.0, 6.0, 1.3, Color32::WHITE);
             a.flat(9.0, 8.5, 11.0, 14.8, 0.9, Color32::WHITE);
         }
+        Icon::Folder => a.folder(1.8, 3.4, 18.2, 16.8),
+        Icon::File => a.document(),
+        Icon::Accept => {
+            a.disc(10.0, 10.0, 8.4, GREEN);
+            a.path(&[(5.8, 10.4), (8.8, 13.4), (14.4, 7.0)], 2.0, Color32::WHITE);
+        }
+        Icon::Cancel => {
+            a.disc(10.0, 10.0, 8.4, CORAL);
+            a.path(&[(6.8, 6.8), (13.2, 13.2)], 2.0, Color32::WHITE);
+            a.path(&[(13.2, 6.8), (6.8, 13.2)], 2.0, Color32::WHITE);
+        }
+        Icon::MoveHere => {
+            a.folder(1.5, 5.5, 13.5, 16.0);
+            a.stroke(&[(10.0, 3.6), (18.0, 3.6)], 1.8, LINE_TEAL);
+            a.stroke(&[(15.0, 1.2), (18.0, 3.6), (15.0, 6.0)], 1.8, LINE_TEAL);
+        }
+        Icon::Link => {
+            a.disc(10.0, 10.0, 8.2, SKY);
+            a.ring(10.0, 10.0, 8.0, 0.9, Color32::from_white_alpha(170));
+            a.p.add(egui::Shape::ellipse_stroke(a.pt(10.0, 10.0), egui::vec2(3.6, 8.0) * a.s(), Stroke::new(0.9 * a.s(), a.c(Color32::from_white_alpha(200)))));
+            a.path(&[(2.4, 10.0), (17.6, 10.0)], 0.9, Color32::from_white_alpha(200));
+        }
         Icon::Minimise | Icon::Maximise | Icon::Restore => window_glyph(p, r, icon, ink),
     }
 }
@@ -397,13 +434,7 @@ pub fn draw_nav_icon(p: &egui::Painter, r: Rect, kind: NavIcon, ink: Color32) {
             a.fill(&[(10.0, 2.0), (19.0, 10.2), (1.0, 10.2)], CORAL);
             a.rrect(8.4, 12.0, 11.6, 17.8, 0.6, (rgb(170, 112, 70), rgb(126, 78, 46)));
         }
-        NavIcon::Documents => {
-            a.fill(&[(4.0, 1.8), (12.4, 1.8), (16.0, 5.4), (16.0, 18.2), (4.0, 18.2)], PAPER);
-            a.fill(&[(12.4, 1.8), (16.0, 5.4), (12.4, 5.4)], (rgb(176, 192, 220), rgb(146, 164, 196)));
-            for (y, end) in [(8.6, 13.6), (11.2, 13.6), (13.8, 11.0)] {
-                a.path(&[(6.4, y), (end, y)], 1.1, SKY.1);
-            }
-        }
+        NavIcon::Documents => a.document(),
         NavIcon::Downloads => {
             a.stroke(&[(3.0, 13.2), (3.0, 17.0), (17.0, 17.0), (17.0, 13.2)], 1.8, STEEL.0);
             a.stroke(&[(10.0, 2.6), (10.0, 12.2)], 2.2, LINE_GREEN);

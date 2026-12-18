@@ -15,7 +15,14 @@ The status bar shows how many items are selected and their total size.
 
 ## Creating
 
-Press **Ctrl+N**, or use the **+** button in the title bar. Choose **Folder** or **File**, type a name, and press **Enter**.
+Press **Ctrl+N**, or use the new-item button in the title bar. Choose **Folder** or **File**, type a name, and press **Enter**.
+
+![The New dialog, with Folder chosen and the name selected](../img/new-dialog.png)
+
+- **Ctrl+F** switches between Folder and File.
+- The suggested name is selected, so typing replaces it.
+- If the name is already used or contains a character Windows does not allow, the dialog says so and waits.
+- **Enter** or the tick confirms. **Esc** or the cross cancels.
 
 The new item is selected once it appears.
 
@@ -35,6 +42,37 @@ These keys act on files when the filter is empty. If the filter has text, press 
 
 - The status bar shows whether the clipboard holds a cut or a copy.
 - **Paste never overwrites.** If an item with the same name is already there, the existing item is kept.
+
+## Drag and drop
+
+Drag an item, or a selection, with the mouse. A label by the pointer says what will happen, and the place it would land is outlined.
+
+**Where you can drop**
+
+- A folder in the list, to put the items in it.
+- A tab, to put them in that tab's folder.
+- A quick nav or a drive.
+- The list itself, to put them in the folder it shows.
+
+**Move or copy**
+
+| Drag | Result |
+|---|---|
+| To the same drive | Moves |
+| To another drive | Copies |
+| Holding **Ctrl** | Copies |
+| Holding **Shift** | Moves |
+| With the right mouse button | Asks: **Move here**, **Copy here** or **Cancel** |
+
+Nothing is ever overwritten. If the name is taken, the new item gets " - Copy" added.
+
+**Hold to open.** Keep the pointer still over a folder, a quick nav or a tab for about a second and it opens, so you can carry on and drop deeper. A ring by the pointer fills while you wait.
+
+**Other programs.** Drag out of Dirtle to the desktop, File Explorer, an e-mail or any program that accepts files. Drag files into Dirtle from any of those. Files dragged in from another program follow the same move and copy rules.
+
+**Links.** Drag a link or the address from a web browser into Dirtle to create a shortcut to that page.
+
+Press **Esc** to cancel a drag.
 
 ## Deleting
 

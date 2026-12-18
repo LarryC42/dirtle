@@ -127,6 +127,10 @@ pub enum Action {
     NewFolder(String),
     NewFile(String),
     Rename { path: PathBuf, name: String },
+    /// Move (or copy) items into a folder: a drag and drop. Never overwrites.
+    Transfer { paths: Vec<PathBuf>, dest: PathBuf, mv: bool },
+    /// Write an internet shortcut (.url) for `url` into `dir`: a link dropped from a browser.
+    NewShortcut { dir: PathBuf, name: String, url: String },
 }
 
 /// Messages from a listing thread.
@@ -535,6 +539,27 @@ pub fn unique_dest(dir: &Path, name: &OsStr) -> PathBuf {
         }
         k += 1;
     }
+}
+
+/// The file name for a shortcut to `url`: the page's title if there is one, otherwise the
+/// site and the last part of the address, with characters Windows does not allow removed.
+pub fn shortcut_file_name(title: &str, url: &str) -> String {
+    let from_url = || {
+        let rest = url.split_once("://").map_or(url, |(_, r)| r);
+        let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+        let mut parts = rest.split('/');
+        let host = parts.next().unwrap_or("").trim_start_matches("www.");
+        match parts.next_back().filter(|s| !s.is_empty()) {
+            Some(last) => format!("{host} - {last}"),
+            None => host.to_string(),
+        }
+    };
+    let title = title.trim().trim_end_matches(".url").trim_end_matches(".URL");
+    let base = if title.is_empty() { from_url() } else { title.to_string() };
+    let clean: String = base.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+    let clean: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+    let clean = clean.trim_matches([' ', '.']).to_string();
+    format!("{}.url", if clean.is_empty() { "Link".to_string() } else { clean })
 }
 
 pub fn valid_name(s: &str) -> bool {
@@ -1102,6 +1127,13 @@ impl Explorer {
             Action::Cut(paths) => return self.set_clipboard(true, paths),
             Action::Copy(paths) => return self.set_clipboard(false, paths),
             Action::Paste => return self.paste(),
+            Action::Transfer { paths, dest, mv } => return self.transfer(paths, dest, mv),
+            Action::NewShortcut { dir, name, url } => {
+                let p = unique_dest(&dir, OsStr::new(&shortcut_file_name(&name, &url)));
+                fs::write(&p, format!("[InternetShortcut]\r\nURL={url}\r\n")).map_err(|e| e.to_string())?;
+                self.active_mut().pending_select = Some(p);
+                self.refresh_active();
+            }
             Action::Delete(paths) => return self.delete(paths),
             Action::NewFolder(name) => {
                 let dir = self.current_dir()?;
@@ -1199,6 +1231,36 @@ impl Explorer {
         }
         if is_cut {
             self.clipboard = None;
+        }
+        self.refresh_active();
+        join_errors(errors)
+    }
+
+    /// Moves or copies `paths` into `dest`. Items already there, and a folder dropped into
+    /// itself, are left alone. A name that is taken gets " - Copy" added, as paste does.
+    fn transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, mv: bool) -> Result<(), String> {
+        if !dest.is_dir() {
+            return Err(format!("{} is not a folder", dest.display()));
+        }
+        let mut errors = Vec::new();
+        let mut first = None;
+        for src in &paths {
+            let Some(name) = src.file_name() else { continue };
+            if mv && src.parent() == Some(dest.as_path()) {
+                continue;
+            }
+            if src.is_dir() && dest.starts_with(src) {
+                errors.push(format!("{}: cannot place a folder inside itself", name.to_string_lossy()));
+                continue;
+            }
+            let dst = unique_dest(&dest, name);
+            match if mv { move_path(src, &dst) } else { copy_recursive(src, &dst) } {
+                Ok(()) => first = first.or(Some(dst)),
+                Err(e) => errors.push(format!("{}: {e}", name.to_string_lossy())),
+            }
+        }
+        if self.current_dir().ok().as_deref() == Some(dest.as_path()) && first.is_some() {
+            self.active_mut().pending_select = first;
         }
         self.refresh_active();
         join_errors(errors)
@@ -1370,5 +1432,37 @@ mod tests {
         settle(&mut ex);
         assert!(parent_row_selected(&ex), "after navigating into a subfolder");
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_names_come_from_the_title_or_the_address() {
+        assert_eq!(shortcut_file_name("", "https://www.example.com/docs/page?x=1"), "example.com - page.url");
+        assert_eq!(shortcut_file_name("", "https://example.com/"), "example.com.url");
+        assert_eq!(shortcut_file_name("A: Title / Here.url", "https://example.com/"), "A Title Here.url");
+        assert_eq!(shortcut_file_name("  ", "notaurl"), "notaurl.url");
+    }
+
+    #[test]
+    fn transfer_moves_copies_and_never_overwrites() {
+        let root = std::env::temp_dir().join(format!("dirtle-transfer-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("one.txt"), "one").unwrap();
+        fs::write(a.join("two.txt"), "two").unwrap();
+        let mut ex = Explorer::new();
+        ex.apply(Action::Transfer { paths: vec![a.join("one.txt")], dest: b.clone(), mv: true }).unwrap();
+        assert!(!a.join("one.txt").exists() && b.join("one.txt").exists());
+        ex.apply(Action::Transfer { paths: vec![a.join("two.txt")], dest: b.clone(), mv: false }).unwrap();
+        ex.apply(Action::Transfer { paths: vec![a.join("two.txt")], dest: b.clone(), mv: false }).unwrap();
+        assert!(a.join("two.txt").exists() && b.join("two.txt").exists() && b.join("two - Copy.txt").exists());
+        // A folder cannot go inside itself.
+        assert!(ex.apply(Action::Transfer { paths: vec![root.clone()], dest: b.clone(), mv: true }).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, ViewMode, Visibility};
 use crate::about::{self, AboutEvent};
+use crate::dnd::{self, Mode, Payload};
 use crate::icons::{self, Icon, draw_icon, draw_nav_icon};
 use crate::help::Help;
 use crate::theme;
@@ -26,8 +27,76 @@ enum Prompt {
     Rename(PathBuf, String),
 }
 
+/// Somewhere a drag can be dropped. Each is recorded with its rectangle as it is drawn.
+#[derive(Clone, PartialEq)]
+enum Zone {
+    /// A folder: a row or tile, a quick nav, a drive, or the folder the list is showing.
+    Dir(PathBuf),
+    Tab(usize),
+}
+
+/// A drag that began on a row of this window.
+struct Drag {
+    paths: Vec<PathBuf>,
+    /// Dragged with the right button: ask move or copy at the drop.
+    right: bool,
+}
+
+/// The choice put up when a right-button drag is dropped.
+struct DropMenu {
+    at: egui::Pos2,
+    paths: Vec<PathBuf>,
+    dest: PathBuf,
+}
+
+/// A row reports the start of a drag through the context's memory, with this.
+#[derive(Clone)]
+#[derive(Default)]
+struct DragStart(PathBuf, bool);
+
+fn zones_id() -> egui::Id {
+    egui::Id::unique("dirtle drop zones")
+}
+
+fn drag_start_id() -> egui::Id {
+    egui::Id::unique("dirtle drag start")
+}
+
+/// Records a place a drag can be dropped. Later calls lie on top of earlier ones.
+fn drop_zone(ctx: &egui::Context, rect: egui::Rect, zone: Zone) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(egui::Rect, Zone)>>(zones_id()).push((rect, zone)));
+}
+
+/// Call for a row or tile that can be dragged: notes a drag starting on it, with either button.
+fn drag_source(resp: &egui::Response, path: &Path) {
+    for (button, right) in [(egui::PointerButton::Primary, false), (egui::PointerButton::Secondary, true)] {
+        if resp.drag_started_by(button) {
+            resp.ctx.data_mut(|d| d.insert_temp(drag_start_id(), DragStart(path.to_path_buf(), right)));
+        }
+    }
+}
+
+/// The last part of a path, for messages.
+fn short_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+fn count_label(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] => short_name(one),
+        many => format!("{} items", many.len()),
+    }
+}
+
 pub struct Gui {
     ex: Arc<Mutex<Explorer>>,
+    /// Drag and drop with other programs; set once the window exists.
+    hub: Option<dnd::Hub>,
+    hub_tries: u8,
+    drag: Option<Drag>,
+    /// The drop zone under a drag, and since when: holding there opens it.
+    spring: Option<(Zone, Instant)>,
+    drop_menu: Option<DropMenu>,
     prompt: Prompt,
     filter_edit: String,
     /// Set by keyboard moves so the table scrolls the focused row into view.
@@ -98,13 +167,19 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
             };
             Ok(Box::new(Gui {
                 ex,
-                prompt: Prompt::None,
+                // Testing aid: DIRTLE_OPEN=new starts with the New dialog showing.
+                prompt: if start_overlay == "new" { Prompt::NewItem { is_dir: true, name: "New folder".into() } } else { Prompt::None },
                 filter_edit: String::new(),
                 scroll_to_focus: false,
                 last_focus: None,
                 radial: None,
                 tab_rects: Vec::new(),
                 logo,
+                hub: None,
+                hub_tries: 0,
+                drag: None,
+                spring: None,
+                drop_menu: None,
                 about: start_overlay == "about",
                 about_art: None,
                 help: {
@@ -480,6 +555,7 @@ fn draw_drives(ui: &mut egui::Ui, t: &explorer::Tab, out: &mut Vec<Action>, mods
             let e = &t.entries[ei];
             let space = explorer::drive_space(&e.path);
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::click());
+            drop_zone(ui.ctx(), rect, Zone::Dir(e.path.clone()));
             if ui.is_rect_visible(rect) {
                 let (sel_bg, hover_bg, text, track) = {
                     let v = ui.visuals();
@@ -618,7 +694,13 @@ fn icons_view(
                         break;
                     }
                     let e = &t.entries[t.view[vi]];
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(TILE_W, TILE_H), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(TILE_W, TILE_H), egui::Sense::click_and_drag());
+                    if !e.is_parent {
+                        drag_source(&resp, &e.path);
+                    }
+                    if e.is_dir {
+                        drop_zone(ui.ctx(), rect, Zone::Dir(e.path.clone()));
+                    }
                     if ui.is_rect_visible(rect) {
                         let selected = t.selected.contains(&e.path);
                         let (sel_bg, hover_bg, text) = {
@@ -737,50 +819,221 @@ fn draw_treemap(ui: &mut egui::Ui, ex: &Explorer, out: &mut Vec<Action>) {
 }
 
 /// Dialogs for Ctrl+N (folder or file, with a name), and rename. Returns the action when confirmed.
-fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt) -> Option<Action> {
-    let title = match prompt {
+fn prompt_name_id() -> egui::Id {
+    egui::Id::unique("dirtle prompt name")
+}
+
+/// Switches the New dialog between folder and file. The suggested name follows, unless the
+/// user has typed their own, and the name is selected again ready to be replaced.
+fn set_new_kind(ctx: &egui::Context, is_dir: &mut bool, name: &mut String, to_dir: bool) {
+    if *is_dir != to_dir {
+        *is_dir = to_dir;
+        if name == "New folder" || name == "New file.txt" {
+            *name = if to_dir { "New folder".into() } else { "New file.txt".into() };
+        }
+    }
+    select_all_text(ctx, prompt_name_id(), name.chars().count());
+}
+
+/// The Folder / File switch in the New dialog: one control with two halves.
+fn kind_switch(ui: &mut egui::Ui, is_dir: bool) -> Option<bool> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 10.0, theme::WELL);
+    ui.painter().rect_stroke(rect, 10.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+    let mut picked = None;
+    let half = rect.width() / 2.0;
+    for (n, (icon, label, dir)) in [(Icon::Folder, "Folder", true), (Icon::File, "File", false)].into_iter().enumerate() {
+        let cell = egui::Rect::from_min_size(rect.min + egui::vec2(half * n as f32, 0.0), egui::vec2(half, rect.height())).shrink(3.0);
+        let resp = ui.interact(cell, ui.scope_id().with(("new kind", label)), egui::Sense::click());
+        let on = dir == is_dir;
+        let p = ui.painter();
+        if on {
+            p.rect_filled(cell, 8.0, theme::SELECT);
+            p.rect_stroke(cell, 8.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+        } else if resp.hovered() {
+            p.rect_filled(cell, 8.0, egui::Color32::from_white_alpha(10));
+        }
+        let text = p.layout_no_wrap(label.to_owned(), egui::FontId::proportional(14.0), if on { theme::TEXT_STRONG } else { theme::TEXT_WEAK });
+        let left = cell.center().x - (20.0 + 8.0 + text.size().x) / 2.0;
+        draw_icon(p, egui::Rect::from_min_size(egui::pos2(left, cell.center().y - 10.0), egui::vec2(20.0, 20.0)), icon, theme::TEXT, on || resp.hovered());
+        p.galley(egui::pos2(left + 28.0, cell.center().y - text.size().y / 2.0), text, theme::TEXT);
+        if resp.clicked() {
+            picked = Some(dir);
+        }
+        resp.on_hover_ui(|ui| {
+            ui.strong(format!("New {}", label.to_lowercase()));
+            ui.weak("Shortcut: Ctrl+F switches between folder and file");
+        });
+    }
+    picked
+}
+
+/// A key name drawn as a key cap, for a hint.
+fn key_cap(ui: &mut egui::Ui, key: &str) {
+    egui::Frame::new()
+        .fill(theme::BG)
+        .stroke(egui::Stroke::new(1.0, theme::LINE))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| ui.label(RichText::new(key).small().color(theme::TEXT)));
+}
+
+/// A dialog's picture button with a rich tooltip. The main one is filled; the other is outlined.
+fn symbol_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, primary: bool, enabled: bool) -> egui::Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(if primary { 76.0 } else { 52.0 }, 38.0), sense);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let lit = enabled && resp.hovered();
+        if primary && enabled {
+            let fill = if resp.is_pointer_button_down_on() { theme::SELECT } else if lit { egui::Color32::from_rgb(34, 112, 112) } else { egui::Color32::from_rgb(28, 96, 98) };
+            p.rect_filled(rect, 10.0, fill);
+            p.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+        } else {
+            p.rect_filled(rect, 10.0, if lit { ui.visuals().widgets.hovered.weak_bg_fill } else { theme::BG });
+            p.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+        }
+        let side = if lit && !resp.is_pointer_button_down_on() { 25.0 } else { 23.0 };
+        draw_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(side, side)), icon, theme::TEXT_WEAK, enabled);
+    }
+    resp.on_hover_ui(|ui| {
+        ui.strong(tip);
+        ui.weak(format!("Shortcut: {keys}"));
+    })
+}
+
+/// The New and Rename dialogs. `here` is the folder the list shows, for the heading and for
+/// checking the name as it is typed.
+fn draw_prompt(ctx: &egui::Context, prompt: &mut Prompt, here: Option<&Path>) -> Option<Action> {
+    let (title, accept, icon, about) = match prompt {
         Prompt::None => return None,
-        Prompt::NewItem { .. } => "New",
-        Prompt::Rename(..) => "Rename",
+        Prompt::NewItem { is_dir: true, .. } => ("New folder", "Create the folder", Icon::Folder, here.map(|d| format!("in {}", d.display()))),
+        Prompt::NewItem { .. } => ("New file", "Create the file", Icon::File, here.map(|d| format!("in {}", d.display()))),
+        Prompt::Rename(old, _) => ("Rename", "Rename", Icon::Rename, Some(short_name(old))),
     };
-    let mut open = true;
+    // What is wrong with the name as typed, if anything. Nothing is created until it is right.
+    let problem = {
+        let (name, old) = match prompt {
+            Prompt::NewItem { name, .. } => (name.trim(), None),
+            Prompt::Rename(old, name) => (name.trim(), Some(old.as_path())),
+            Prompt::None => return None,
+        };
+        let folder = old.and_then(Path::parent).or(here);
+        if name.is_empty() {
+            Some("Type a name.")
+        } else if !explorer::valid_name(name) {
+            Some("A name cannot contain  \\  /  :  *  ?  \"  <  >  |")
+        } else if folder.is_some_and(|d| d.join(name).exists() && old != Some(d.join(name).as_path())) {
+            Some("That name is already used in this folder.")
+        } else {
+            None
+        }
+    };
     let mut ok = false;
-    let mut cancel = false;
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-        .open(&mut open)
-        .show(ctx, |ui| {
-            if let Prompt::NewItem { is_dir, name } = prompt {
-                let before = *is_dir;
-                ui.horizontal(|ui| {
-                    ui.radio_value(is_dir, true, "Folder");
-                    ui.radio_value(is_dir, false, "File");
+    let mut cancel = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let frame = egui::Frame::new()
+        .fill(theme::RAISED)
+        .corner_radius(14)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(44, 60, 84)))
+        .shadow(egui::Shadow { offset: [0, 14], blur: 40, spread: 0, color: egui::Color32::from_black_alpha(170) });
+    let modal = egui::Modal::new(egui::Id::unique("dirtle prompt")).frame(frame).show(ctx, |ui| {
+        ui.set_width(430.0);
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+
+        // Heading: what this is, and where.
+        egui::Frame::new().inner_margin(egui::Margin { left: 22, right: 22, top: 20, bottom: 16 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (slot, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                ui.painter().rect_filled(slot, 12.0, theme::HERO);
+                ui.painter().rect_stroke(slot, 12.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+                draw_icon(ui.painter(), slot.shrink(9.0), icon, theme::TEXT, true);
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(1.0);
+                    ui.label(RichText::new(title).size(19.0).color(theme::TEXT_STRONG));
+                    ui.add_space(3.0);
+                    if let Some(about) = &about {
+                        ui.add(egui::Label::new(RichText::new(about).small().color(theme::TEXT_WEAK)).truncate());
+                    }
                 });
-                // Swap the default name when switching kinds, but keep anything the user typed.
-                if *is_dir != before && (name == "New folder" || name == "New file.txt") {
-                    *name = if *is_dir { "New folder".into() } else { "New file.txt".into() };
+            });
+        });
+
+        egui::Frame::new().inner_margin(egui::Margin { left: 22, right: 22, top: 0, bottom: 18 }).show(ui, |ui| {
+            let field = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).small().strong().color(theme::TEXT_WEAK));
+            if let Prompt::NewItem { is_dir, name } = prompt {
+                ui.horizontal(|ui| {
+                    field(ui, "TYPE");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("switches").small().color(theme::TEXT_WEAK));
+                        key_cap(ui, "Ctrl+F");
+                    });
+                });
+                ui.add_space(6.0);
+                if let Some(to_dir) = kind_switch(ui, *is_dir) {
+                    set_new_kind(ui.ctx(), is_dir, name, to_dir);
                 }
+                ui.add_space(16.0);
             }
-            let resp = match prompt {
-                Prompt::NewItem { name, .. } | Prompt::Rename(_, name) => ui.text_edit_singleline(name),
+            let name = match prompt {
+                Prompt::NewItem { name, .. } | Prompt::Rename(_, name) => name,
                 Prompt::None => return,
             };
-            resp.request_focus();
+            field(ui, "NAME");
+            ui.add_space(6.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(name)
+                    .id(prompt_name_id())
+                    .desired_width(f32::INFINITY)
+                    .font(egui::FontId::proportional(15.0))
+                    .margin(egui::Margin::symmetric(12, 9)),
+            );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 ok = true;
             }
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    ok = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
-                }
-            });
+            if !resp.has_focus() {
+                // The name always has the keyboard, with its text selected ready to be replaced.
+                resp.request_focus();
+                select_all_text(ui.ctx(), prompt_name_id(), name.chars().count());
+            }
+            ui.add_space(6.0);
+            // The line is always there, so the dialog does not jump as the name changes.
+            let note = problem.unwrap_or(" ");
+            ui.label(RichText::new(note).small().color(egui::Color32::from_rgb(250, 132, 118)));
         });
-    if !(ok || cancel || !open) {
+
+        // Footer: the keys on the left, the buttons on the right.
+        let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rule, 0.0, theme::LINE);
+        egui::Frame::new()
+            .fill(theme::BG)
+            .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 })
+            .inner_margin(egui::Margin::symmetric(22, 14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    key_cap(ui, "Enter");
+                    ui.label(RichText::new("to confirm").small().color(theme::TEXT_WEAK));
+                    ui.add_space(8.0);
+                    key_cap(ui, "Esc");
+                    ui.label(RichText::new("to cancel").small().color(theme::TEXT_WEAK));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if symbol_button(ui, Icon::Accept, accept, "Enter", true, problem.is_none()).clicked() {
+                            ok = true;
+                        }
+                        if symbol_button(ui, Icon::Cancel, "Cancel", "Esc", false, true).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+    });
+    cancel |= modal.should_close();
+    // A name that will not do keeps the dialog open.
+    ok &= problem.is_none();
+    if !(ok || cancel) {
         return None;
     }
     let taken = std::mem::replace(prompt, Prompt::None);
@@ -834,7 +1087,11 @@ fn keys(
         out.push(Action::SwitchTab((ex.active + 1) % ex.tabs.len()));
     }
     if ctrl_f {
-        ctx.memory_mut(|m| m.request_focus(filter_id()));
+        match prompt {
+            // In the New dialog, Ctrl+F switches between folder and file.
+            Prompt::NewItem { is_dir, name } => set_new_kind(ctx, is_dir, name, !*is_dir),
+            _ => ctx.memory_mut(|m| m.request_focus(filter_id())),
+        }
     }
     if ctrl_h {
         out.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
@@ -966,6 +1223,240 @@ fn keys(
 }
 
 impl Gui {
+    /// Everything a drag needs once the frame is drawn and the drop zones are known: showing
+    /// where it would land, opening what it is held over, and carrying out a drop.
+    fn drags_and_drops(&mut self, ctx: &egui::Context, ex: &Explorer, out: &mut Vec<Action>) {
+        let zones: Vec<(egui::Rect, Zone)> = ctx.data_mut(|d| d.remove_temp(zones_id())).unwrap_or_default();
+        let t = ex.active_tab();
+        let ppp = ctx.pixels_per_point();
+        let to_points = |px: (i32, i32)| egui::pos2(px.0 as f32 / ppp, px.1 as f32 / ppp);
+        let dir_of = |zone: &Zone| match zone {
+            Zone::Dir(d) => Some(d.clone()),
+            Zone::Tab(i) => ex.tabs.get(*i).and_then(|tab| tab.cur().clone()),
+        };
+        // The topmost zone at a point that could take `paths`: not one of the dragged folders.
+        let zone_at = |pos: egui::Pos2, paths: &[PathBuf]| {
+            zones.iter().rev().find(|(r, z)| r.contains(pos) && !matches!(z, Zone::Dir(d) if paths.contains(d))).cloned()
+        };
+
+        // A drag starts on a row. A row outside the selection is dragged alone.
+        if let Some(DragStart(path, right)) = ctx.data_mut(|d| d.remove_temp::<DragStart>(drag_start_id()))
+            && self.drag.is_none()
+        {
+            let paths = if t.selected.contains(&path) { ex.targets() } else { vec![path.clone()] };
+            if !t.selected.contains(&path) {
+                out.push(Action::Select { paths: vec![path], toggle: false });
+            }
+            self.drag = Some(Drag { paths, right });
+            self.drop_menu = None;
+        }
+
+        // Drops from other programs, and from a drag of ours that left the window and came back.
+        let dropped = self.hub.as_ref().map(|h| h.take_drops()).unwrap_or_default();
+        for d in dropped {
+            let pos = to_points(d.px);
+            let files = match &d.payload {
+                Payload::Files(f) => f.clone(),
+                Payload::Url { .. } => Vec::new(),
+            };
+            if let Some(dest) = zone_at(pos, &files).and_then(|(_, z)| dir_of(&z)) {
+                self.land(d.payload, dest, d.mode, pos, out);
+            }
+        }
+
+        // What is being dragged now, where, and how it would land.
+        let external = self.hub.as_ref().and_then(|h| h.hover());
+        let (pos, payload, mode) = if let Some(drag) = &self.drag {
+            // No pointer position means the pointer has left the window: just outside it will do.
+            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(egui::pos2(-10.0, -10.0));
+            let mods = ctx.input(|i| i.modifiers);
+            let target = zone_at(pos, &drag.paths).and_then(|(_, z)| dir_of(&z));
+            let mode = if drag.right {
+                Mode::Ask
+            } else if mods.ctrl {
+                Mode::Copy
+            } else if mods.shift || target.as_ref().is_some_and(|d| drag.paths.first().is_some_and(|p| dnd::same_drive(p, d))) {
+                Mode::Move
+            } else {
+                Mode::Copy
+            };
+            (pos, Payload::Files(drag.paths.clone()), mode)
+        } else if let Some(h) = external {
+            (to_points(h.px), h.payload, h.mode)
+        } else {
+            self.spring = None;
+            return;
+        };
+        ctx.request_repaint();
+        let files: &[PathBuf] = match &payload {
+            Payload::Files(f) => f,
+            Payload::Url { .. } => &[],
+        };
+        let hot = zone_at(pos, files);
+        let dest = hot.as_ref().and_then(|(_, z)| dir_of(z));
+        if let Some(hub) = &self.hub {
+            hub.set_target_dir(dest.clone());
+        }
+
+        // Our own drag ends when its button comes up, or carries on outside when it leaves the window.
+        if let Some(drag) = &self.drag {
+            let button = if drag.right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+            if !ctx.input(|i| i.pointer.button_down(button)) {
+                let drag = self.drag.take().expect("checked above");
+                self.spring = None;
+                // Dropped where it came from: nothing to do.
+                let same_place = dest.as_ref().is_some_and(|d| drag.paths.iter().all(|p| p.parent() == Some(d.as_path())));
+                if let Some(dest) = dest
+                    && !(same_place && mode == Mode::Move)
+                {
+                    self.land(Payload::Files(drag.paths), dest, mode, pos, out);
+                }
+                return;
+            }
+            if !ctx.content_rect().contains(pos)
+                && let Some(hub) = self.hub.clone()
+            {
+                let drag = self.drag.take().expect("checked above");
+                self.spring = None;
+                if let Err(e) = hub.drag_out(&drag.paths) {
+                    self.toast = Some((e, true, Instant::now()));
+                }
+                // Windows ran that drag itself, so the button coming up never reached this window.
+                ctx.input_mut(|i| i.pointer = Default::default());
+                out.push(Action::Refresh);
+                return;
+            }
+            ctx.set_cursor_icon(match (&dest, mode) {
+                (None, _) => egui::CursorIcon::NoDrop,
+                (_, Mode::Copy) => egui::CursorIcon::Copy,
+                _ => egui::CursorIcon::Grabbing,
+            });
+        }
+
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dirtle drag")));
+        if let Some((rect, zone)) = &hot {
+            painter.rect_filled(*rect, 6.0, theme::ACCENT.gamma_multiply(0.14));
+            painter.rect_stroke(*rect, 6.0, egui::Stroke::new(2.0, theme::ACCENT_LIGHT), egui::StrokeKind::Inside);
+
+            // Holding a drag over a folder or a tab opens it, so the drop can go deeper.
+            let opens = match zone {
+                Zone::Dir(d) => t.cur().as_ref() != Some(d),
+                Zone::Tab(i) => *i != ex.active,
+            };
+            if !opens {
+                self.spring = None;
+            } else if self.spring.as_ref().is_none_or(|(z, _)| z != zone) {
+                self.spring = Some((zone.clone(), Instant::now()));
+            } else if let Some((_, since)) = &self.spring {
+                const HOLD: f32 = 0.9;
+                let held = since.elapsed().as_secs_f32();
+                if held >= HOLD {
+                    out.push(match zone {
+                        Zone::Dir(d) => Action::Navigate(Some(d.clone())),
+                        Zone::Tab(i) => Action::SwitchTab(*i),
+                    });
+                    self.spring = None;
+                } else if held > 0.25 {
+                    // A ring by the pointer fills as the hold counts down.
+                    let centre = pos + egui::vec2(-16.0, 16.0);
+                    let sweep = (held - 0.25) / (HOLD - 0.25) * std::f32::consts::TAU;
+                    let arc: Vec<egui::Pos2> = (0..=24)
+                        .map(|k| k as f32 / 24.0 * sweep - std::f32::consts::FRAC_PI_2)
+                        .map(|a| centre + egui::vec2(a.cos(), a.sin()) * 7.0)
+                        .collect();
+                    painter.circle_filled(centre, 10.0, theme::CHROME.gamma_multiply(0.85));
+                    painter.add(egui::Shape::line(arc, egui::Stroke::new(2.5, theme::AMBER)));
+                }
+            }
+        } else {
+            self.spring = None;
+        }
+
+        // A label by the pointer says what would happen.
+        let (icon, text) = match (&payload, &dest) {
+            (_, None) => (Icon::Cancel, "Cannot drop here".to_string()),
+            (Payload::Url { .. }, Some(d)) => (Icon::Link, format!("Create shortcut in {}", short_name(d))),
+            (Payload::Files(f), Some(d)) => {
+                let (icon, verb) = match mode {
+                    Mode::Move => (Icon::MoveHere, "Move"),
+                    Mode::Copy => (Icon::Copy, "Copy"),
+                    Mode::Ask => (Icon::MoveHere, "Move or copy"),
+                };
+                (icon, format!("{verb} {} to {}", count_label(f), short_name(d)))
+            }
+        };
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), theme::TEXT_STRONG);
+        let size = galley.size() + egui::vec2(44.0, 12.0);
+        let mut badge = egui::Rect::from_min_size(pos + egui::vec2(18.0, 20.0), size);
+        let screen = ctx.content_rect();
+        badge = badge.translate(egui::vec2((screen.right() - 6.0 - badge.right()).min(0.0), (screen.bottom() - 6.0 - badge.bottom()).min(0.0)));
+        painter.rect_filled(badge, 8.0, theme::RAISED);
+        painter.rect_stroke(badge, 8.0, egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        draw_icon(&painter, egui::Rect::from_min_size(badge.min + egui::vec2(8.0, (size.y - 20.0) / 2.0), egui::vec2(20.0, 20.0)), icon, theme::TEXT, true);
+        painter.galley(badge.min + egui::vec2(36.0, 6.0), galley, theme::TEXT_STRONG);
+    }
+
+    /// Carries out a drop into `dest`, or asks first when it was dragged with the right button.
+    fn land(&mut self, payload: Payload, dest: PathBuf, mode: Mode, at: egui::Pos2, out: &mut Vec<Action>) {
+        match payload {
+            Payload::Url { url, title } => {
+                self.toast = Some((format!("Shortcut created in {}", short_name(&dest)), false, Instant::now()));
+                out.push(Action::NewShortcut { dir: dest, name: title, url });
+            }
+            Payload::Files(paths) if mode == Mode::Ask => self.drop_menu = Some(DropMenu { at, paths, dest }),
+            Payload::Files(paths) => {
+                let done = if mode == Mode::Move { "Moved" } else { "Copied" };
+                self.toast = Some((format!("{done} {} to {}", count_label(&paths), short_name(&dest)), false, Instant::now()));
+                out.push(Action::Transfer { paths, dest, mv: mode == Mode::Move });
+            }
+        }
+    }
+
+    /// The choice a right-button drag ends with: move, copy, or neither.
+    fn show_drop_menu(&mut self, ctx: &egui::Context, out: &mut Vec<Action>) {
+        let Some(menu) = &self.drop_menu else { return };
+        let what = count_label(&menu.paths);
+        let mut choice: Option<Option<Mode>> = None;
+        let area = egui::Area::new(egui::Id::unique("dirtle drop menu")).order(egui::Order::Foreground).fixed_pos(menu.at).constrain(true).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(format!("{what} to {}", short_name(&menu.dest))).small().color(theme::TEXT_WEAK));
+                for (icon, label, pick) in [
+                    (Icon::MoveHere, "Move here", Some(Mode::Move)),
+                    (Icon::Copy, "Copy here", Some(Mode::Copy)),
+                    (Icon::Cancel, "Cancel", None),
+                ] {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(170.0, 30.0), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    }
+                    draw_icon(ui.painter(), egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 5.0), egui::vec2(20.0, 20.0)), icon, theme::TEXT, true);
+                    ui.painter().text(rect.left_center() + egui::vec2(36.0, 0.0), Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), theme::TEXT_STRONG);
+                    if resp.clicked() {
+                        choice = Some(pick);
+                    }
+                }
+            });
+        });
+        if choice.is_none() && area.response.clicked_elsewhere() {
+            choice = Some(None);
+        }
+        if let Some(pick) = choice {
+            let menu = self.drop_menu.take().expect("checked above");
+            if let Some(mode) = pick {
+                self.land(Payload::Files(menu.paths), menu.dest, mode, menu.at, out);
+            }
+        }
+    }
+
+    /// Gives the keyboard to the folder filter. The focus itself must move now: the quick-nav
+    /// filter still holding it next frame would be read as the user choosing that box again.
+    fn focus_folder_filter(&mut self, ctx: &egui::Context) {
+        self.nav_focused = false;
+        ctx.memory_mut(|m| m.request_focus(filter_id()));
+        select_all_text(ctx, filter_id(), self.filter_edit.chars().count());
+    }
+
     /// Keys for the quick-navs list (when its filter has focus): movement, Enter to go, Ctrl+Delete to remove.
     fn nav_keys(&mut self, ctx: &egui::Context, all: &[Nav], visible: &[usize], menu: &mut Vec<Action>) {
         if !self.nav_filter.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -981,8 +1472,8 @@ impl Gui {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
             && let Some(ai) = focused {
                 menu.push(Action::Navigate(all[ai].path.clone()));
-                // Enter hands the keyboard back to the folder list.
-                self.nav_focused = false;
+                // Enter hands the keyboard to the folder filter.
+                self.focus_folder_filter(ctx);
             }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Delete))
             && let Some(ai) = focused {
@@ -1032,8 +1523,11 @@ impl Gui {
                 if resp.clicked() {
                     self.nav_focus = Some(vi);
                     // Navigating hands the keyboard to the folder filter.
-                    self.nav_focused = false;
+                    self.focus_folder_filter(ui.ctx());
                     menu.push(Action::Navigate(nav.path.clone()));
+                }
+                if let Some(dir) = &nav.path {
+                    drop_zone(ui.ctx(), resp.rect, Zone::Dir(dir.clone()));
                 }
                 if nav.user {
                     resp.context_menu(|ui| {
@@ -1052,8 +1546,24 @@ impl Gui {
 }
 
 impl eframe::App for Gui {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Drag and drop with other programs needs the window's handle, which exists by now.
+        if self.hub.is_none() && self.hub_tries < 20 {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            self.hub_tries += 1;
+            if let Ok(handle) = frame.window_handle()
+                && let RawWindowHandle::Win32(w) = handle.as_raw()
+            {
+                self.hub = dnd::register(w.hwnd.get(), ctx.clone()).ok();
+            }
+        }
+        ctx.data_mut(|d| d.remove_temp::<Vec<(egui::Rect, Zone)>>(zones_id()));
+        // Esc drops a drag, or the question a right-button drag asked.
+        if (self.drag.is_some() || self.drop_menu.is_some()) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.drag = None;
+            self.drop_menu = None;
+        }
         let shared = self.ex.clone();
         let mut guard = shared.lock().unwrap();
         guard.poll();
@@ -1281,6 +1791,9 @@ impl eframe::App for Gui {
                     rects.push(row.response.rect);
                     ui.separator();
                 }
+                for (i, r) in rects.iter().enumerate() {
+                    drop_zone(ui.ctx(), *r, Zone::Tab(i));
+                }
                 self.tab_rects = rects;
                 if icon_button(ui, Icon::Plus, "New tab", "Ctrl+T", true, false).clicked() {
                     menu.push(Action::NewTab);
@@ -1402,6 +1915,10 @@ impl eframe::App for Gui {
         // --- Main area: treemap or virtual list
         egui::CentralPanel::default().show(ui, |ui| {
             let t = ex.active_tab();
+            // Anything dropped on the list itself goes into the folder it shows.
+            if let Some(dir) = t.cur() {
+                drop_zone(ui.ctx(), ui.max_rect(), Zone::Dir(dir.clone()));
+            }
             // Right-click anywhere on the list opens the dial at the pointer.
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
                 && ui.input(|i| i.pointer.secondary_clicked())
@@ -1459,7 +1976,7 @@ impl eframe::App for Gui {
             let mut builder = TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
-                .sense(egui::Sense::click())
+                .sense(egui::Sense::click_and_drag())
                 .column(Column::remainder().at_least(200.0).clip(true))
                 .column(Column::initial(150.0).at_least(110.0))
                 .column(Column::initial(120.0).at_least(80.0))
@@ -1536,6 +2053,12 @@ impl eframe::App for Gui {
                             ui.add(egui::Label::new(size).selectable(false));
                         });
                         let resp = row.response();
+                        if !e.is_parent {
+                            drag_source(&resp, &e.path);
+                        }
+                        if e.is_dir {
+                            drop_zone(&resp.ctx, resp.rect, Zone::Dir(e.path.clone()));
+                        }
                         if resp.double_clicked() {
                             menu.push(Action::Open(e.path.clone()));
                         } else if resp.clicked() {
@@ -1548,6 +2071,9 @@ impl eframe::App for Gui {
                     });
                 });
         });
+
+        self.drags_and_drops(&ctx, ex, &mut menu);
+        self.show_drop_menu(&ctx, &mut menu);
 
         // About and Help sit over the window.
         if self.about {
@@ -1610,7 +2136,8 @@ impl eframe::App for Gui {
         }
 
         // Dialogs and actions run after drawing, while the lock is still held.
-        if let Some(a) = draw_prompt(&ctx, &mut self.prompt) {
+        let here = guard.active_tab().cur().clone();
+        if let Some(a) = draw_prompt(&ctx, &mut self.prompt, here.as_deref()) {
             actions.push(a);
         }
         actions.extend(menu);

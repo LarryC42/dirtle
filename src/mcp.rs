@@ -274,6 +274,14 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         "copy" => act(ex, Action::Copy(paths_or_targets(ex, a, "paths")?)),
         "cut" => act(ex, Action::Cut(paths_or_targets(ex, a, "paths")?)),
         "paste" => act(ex, Action::Paste),
+        "transfer" => act(
+            ex,
+            Action::Transfer { paths: paths_arg(a, "paths")?, dest: PathBuf::from(str_arg(a, "dest")?), mv: bool_arg(a, "move", false) },
+        ),
+        "new_shortcut" => act(
+            ex,
+            Action::NewShortcut { dir: PathBuf::from(str_arg(a, "dir")?), name: opt_str(a, "name").unwrap_or_default(), url: str_arg(a, "url")? },
+        ),
         "delete" => act(ex, Action::Delete(paths_or_targets(ex, a, "paths")?)),
 
         // ---- sizes and treemap
@@ -356,6 +364,10 @@ fn tool_defs() -> Vec<Value> {
         tool("copy", "Copy items to the clipboard (default: the selection).", json!({"paths": arr("paths")}), &[]),
         tool("cut", "Cut items to the clipboard (default: the selection).", json!({"paths": arr("paths")}), &[]),
         tool("paste", "Paste the clipboard into the current folder (never overwrites).", json!({}), &[]),
+        tool("transfer", "Copy, or with move=true move, items into a folder, as a drag and drop does (never overwrites).",
+            json!({"paths": {"type": "array", "items": {"type": "string"}}, "dest": s("destination folder"), "move": b("move instead of copy")}), &["paths", "dest"]),
+        tool("new_shortcut", "Create an internet shortcut (.url) in a folder, as dropping a link from a browser does.",
+            json!({"dir": s("folder"), "url": s("address"), "name": s("optional title")}), &["dir", "url"]),
         tool("delete", "Move items to the Recycle Bin (default: the selection).", json!({"paths": arr("paths")}), &[]),
 
         tool("analyze_sizes", "Measure sizes of the subfolders of the current folder.", json!({"wait": b("wait until measured")}), &[]),

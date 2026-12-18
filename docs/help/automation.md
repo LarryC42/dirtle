@@ -74,6 +74,8 @@ Use `["--mcp", "--show"]` to watch the assistant work in a window.
 | `new_folder`, `new_file` | Creates an item in the current folder |
 | `rename` | Renames an item |
 | `copy`, `cut`, `paste` | Clipboard operations. Paste never overwrites |
+| `transfer` | Copy or move items into a folder, as a drag and drop does |
+| `new_shortcut` | Create an internet shortcut to an address |
 | `delete` | Moves items to the Recycle Bin |
 
 ## Good habits
