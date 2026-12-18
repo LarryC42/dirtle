@@ -22,6 +22,7 @@ pub enum Icon {
     Eye,
     List,
     Treemap,
+    Blocks,
     Preview,
     Sidebar,
     Grid,
@@ -324,6 +325,15 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32, vivid: bo
             a.rrect(11.8, 2.4, 18.0, 9.6, 1.4, VIOLET);
             a.rrect(11.8, 10.8, 14.6, 17.6, 1.0, AMBER);
             a.rrect(15.6, 10.8, 18.0, 17.6, 1.0, CORAL);
+        }
+        Icon::Blocks => {
+            // A tall block behind, a short one in front.
+            for (cx, top, base, half, colours) in [(7.4, 2.0, 12.6, 5.2, [SKY, TEAL, VIOLET]), (12.4, 8.6, 15.0, 5.4, [AMBER, AMBER_DEEP, WOOD])] {
+                let q = half / 2.0;
+                a.fill(&[(cx - half, top + q), (cx, top + 2.0 * q), (cx, base + 2.0 * q), (cx - half, base + q)], colours[1]);
+                a.fill(&[(cx, top + 2.0 * q), (cx + half, top + q), (cx + half, base + q), (cx, base + 2.0 * q)], colours[2]);
+                a.fill(&[(cx, top), (cx + half, top + q), (cx, top + 2.0 * q), (cx - half, top + q)], colours[0]);
+            }
         }
         Icon::Preview => a.photo(1.6, 3.2, 18.4, 16.8),
         Icon::Sidebar => {

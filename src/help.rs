@@ -66,6 +66,7 @@ macro_rules! pictures {
 /// The screenshots the pages show, built into the program. Pages name them as `../img/<file>`.
 pub const PICTURES: &[(&str, &[u8])] = pictures![
     "about.png",
+    "blocks.png",
     "drives.png",
     "filter.png",
     "help.png",

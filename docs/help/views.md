@@ -1,8 +1,8 @@
-# Views: list, large icons, treemap
+# Views: list, large icons, treemap, blocks
 
-Dirtle shows a folder three ways. Press **F4** to step through them in order, or use the three view buttons in the title bar.
+Dirtle shows a folder four ways. Press **F4** to step through them in order, or use the four view buttons in the title bar.
 
-**List** → **Large icons** → **Treemap** → back to List
+**List** → **Large icons** → **Treemap** → **Blocks** → back to List
 
 ## List
 
@@ -39,6 +39,30 @@ Every item is a rectangle sized by how much space it uses. Big rectangles are bi
 Looking inside a folder in the treemap does not change the tab's folder. Items with no size yet, and empty files, are not drawn.
 
 ![The treemap of the Windows folder](../img/treemap.png)
+
+## Blocks
+
+The folder as a small city of glass blocks. Every item is one block.
+
+- **Height** shows size. The biggest item is the tallest tower. An empty file, or a folder not measured yet, is a flat slab.
+- **Districts** group items by kind: Folders, Pictures, Documents, Code, Media, Archives, Programs and Other. Each has its own colour and a label with its count.
+- Within a district, the biggest items stand at the back.
+- When a folder opens, its blocks rise out of the ground.
+
+| To | Do this |
+|---|---|
+| See a name, kind and size | Hover a block. It lifts. |
+| Select | Click. **Ctrl+click** adds to the selection. |
+| Go into a folder, or open a file | Double-click |
+| Zoom | Scroll the mouse wheel |
+| Move the city | Drag the ground |
+| Move or copy an item | Drag its block onto a folder block, a tab or a quick nav |
+
+Names appear on the roofs once you zoom in far enough. The filter narrows the city as it narrows the list.
+
+Heights use a compressed scale, so small items stay visible beside huge ones. Use the [treemap](#treemap) when you need true proportions.
+
+![The Blocks view of the Windows folder: folders in amber, programs in blue](../img/blocks.png)
 
 ## Icons and thumbnails load in the background
 

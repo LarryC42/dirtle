@@ -16,7 +16,7 @@ The numbers in the picture match this table:
 | 2 | Navigation | Back, Forward, Up, Refresh |
 | 3 | Files | New, Cut, Copy, Paste, Rename, Delete |
 | 4 | Visibility | Show hidden items |
-| 5 | Views | List, Large icons, Treemap |
+| 5 | Views | List, Large icons, Treemap, Blocks |
 | 6 | Preview | Show or hide the preview pane |
 | 7 | Help | Help, About |
 | 8 | Window | Minimise, Maximise or Restore, Close |

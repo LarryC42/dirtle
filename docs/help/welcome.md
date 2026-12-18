@@ -14,7 +14,7 @@ Press **F1** at any time to open this help. Press **Esc** to close it.
 | **Tab strip** | One tab per open folder. The current path is shown beside the tabs. |
 | **Filter row** | Two filter boxes side by side: quick navs on the left, files and folders on the right. |
 | **Quick navs** | Your common places and saved folders, in the left column. |
-| **List** | The folder's contents, as a list, large icons, or a treemap. |
+| **List** | The folder's contents, as a list, large icons, a treemap, or a city of blocks. |
 | **Preview** | A large picture or icon of the selected item, with its details. |
 | **Status bar** | Item counts, selection size, and what Dirtle is working on. |
 
@@ -35,7 +35,7 @@ Press **F1** at any time to open this help. Press **Esc** to close it.
 - [Moving around](navigation.md)
 - [The filter box and typed paths](filter.md)
 - [Quick navs](quick-navs.md)
-- [Views: list, large icons, treemap](views.md)
+- [Views: list, large icons, treemap, blocks](views.md)
 - [Folder sizes and the treemap](folder-sizes.md)
 - [Working with files](files.md)
 - [The preview pane](preview.md)

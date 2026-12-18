@@ -112,7 +112,7 @@ pub enum Action {
     SetFilter(String),
     SetVisibility(Visibility),
     SetView(ViewMode),
-    /// Next view in the order list -> icons -> treemap -> list (F4).
+    /// Next view in the order list -> icons -> treemap -> blocks -> list (F4).
     CycleView,
     /// Measure the subfolders of the current folder.
     Analyze,
@@ -685,6 +685,8 @@ pub enum ViewMode {
     List,
     Icons,
     Treemap,
+    /// A city of blocks, each as tall as the item is big.
+    Blocks,
 }
 
 impl ViewMode {
@@ -693,6 +695,7 @@ impl ViewMode {
             "list" => Some(Self::List),
             "icons" => Some(Self::Icons),
             "treemap" => Some(Self::Treemap),
+            "blocks" => Some(Self::Blocks),
             _ => None,
         }
     }
@@ -701,13 +704,15 @@ impl ViewMode {
             Self::List => "list",
             Self::Icons => "icons",
             Self::Treemap => "treemap",
+            Self::Blocks => "blocks",
         }
     }
     pub fn next(&self) -> Self {
         match self {
             Self::List => Self::Icons,
             Self::Icons => Self::Treemap,
-            Self::Treemap => Self::List,
+            Self::Treemap => Self::Blocks,
+            Self::Blocks => Self::List,
         }
     }
 }
@@ -1177,7 +1182,7 @@ impl Explorer {
 
     fn set_view(&mut self, mode: ViewMode) {
         self.view = mode;
-        if mode == ViewMode::Treemap {
+        if matches!(mode, ViewMode::Treemap | ViewMode::Blocks) {
             let children = self.child_dirs();
             self.measure(children);
         }

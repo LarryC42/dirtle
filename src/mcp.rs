@@ -259,7 +259,7 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         }
         "set_view" => {
             let text = str_arg(a, "mode")?;
-            let mode = explorer::ViewMode::parse(&text).ok_or_else(|| format!("mode must be list, icons or treemap, got '{text}'"))?;
+            let mode = explorer::ViewMode::parse(&text).ok_or_else(|| format!("mode must be list, icons, treemap or blocks, got '{text}'"))?;
             act(ex, Action::SetView(mode))
         }
 
@@ -353,7 +353,7 @@ fn tool_defs() -> Vec<Value> {
         tool("set_sort", "Sort the list by name, modified, type or size.",
             json!({"key": s("name | modified | type | size"), "ascending": b("default true")}), &["key"]),
         tool("set_filter", "Filter visible items by substring (empty clears).", json!({"text": s("filter text")}), &["text"]),
-        tool("set_view", "Switch the view: list, icons (large icons) or treemap.", json!({"mode": s("list | icons | treemap")}), &["mode"]),
+        tool("set_view", "Switch the view: list, icons (large icons), treemap or blocks.", json!({"mode": s("list | icons | treemap | blocks")}), &["mode"]),
         tool("set_visibility", "Show hidden items: those with the hidden attribute or a name starting with '.' (such as .git).",
             json!({"hidden": {"type": "boolean", "description": "true shows hidden files and folders"}}), &[]),
 

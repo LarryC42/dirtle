@@ -128,6 +128,7 @@ pub struct Gui {
     thumbs: Thumbs,
     /// Columns in the large-icon grid as last drawn (Up/Down step by this much there).
     icon_cols: usize,
+    blocks: crate::blocks::State,
 }
 
 /// Opens the window. `ex` may also be driven by the MCP server on another thread.
@@ -200,6 +201,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 nav_scroll: false,
                 thumbs: Thumbs::new(cc.egui_ctx.clone()),
                 icon_cols: 1,
+                blocks: Default::default(),
             }))
         }),
     )
@@ -1714,11 +1716,12 @@ impl eframe::App for Gui {
                     menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                // F4 cycles list -> large icons -> treemap; each button also switches directly.
+                // F4 cycles list -> large icons -> treemap -> blocks; each button also switches directly.
                 for (icon, tip, mode) in [
                     (Icon::List, "List view", ViewMode::List),
                     (Icon::Grid, "Large icons view", ViewMode::Icons),
                     (Icon::Treemap, "Treemap view", ViewMode::Treemap),
+                    (Icon::Blocks, "Blocks view: a city where bigger items stand taller", ViewMode::Blocks),
                 ] {
                     if icon_button(ui, icon, tip, "F4 cycles views", true, ex.view == mode).clicked() {
                         menu.push(Action::SetView(mode));
@@ -1960,6 +1963,25 @@ impl eframe::App for Gui {
                     ui.label("(double-click a folder to drill in)");
                 });
                 draw_treemap(ui, ex, &mut menu);
+                return;
+            }
+            if ex.view == ViewMode::Blocks {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Blocks: {}", t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
+                    ui.weak("Taller means bigger. Scroll to zoom, drag the ground to move.");
+                });
+                let sizes = ex.sizes.lock().unwrap();
+                let got = crate::blocks::show(ui, t, &sizes, &mut self.blocks, &mut menu);
+                for (rect, dir) in got.zones {
+                    drop_zone(ui.ctx(), rect, Zone::Dir(dir));
+                }
+                if let Some((path, right)) = got.drag {
+                    ui.ctx().data_mut(|d| d.insert_temp(drag_start_id(), DragStart(path, right)));
+                }
+                if got.measure {
+                    // Setting the view again measures the folders now in it.
+                    menu.push(Action::SetView(ViewMode::Blocks));
+                }
                 return;
             }
             if ex.view == ViewMode::Icons {

@@ -19,6 +19,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod about;
+mod blocks;
 mod dnd;
 mod explorer;
 mod help;

@@ -52,7 +52,8 @@ The preview on the right shows each picture as you pass it. For other files it s
 
 1. Press **F4**. The list becomes large icons, with a thumbnail for each picture.
 2. Press **F4** again. Now you see the treemap, where bigger items take more room.
-3. Press **F4** once more to return to the list.
+3. Press **F4** again. Now the folder is a city of blocks, where bigger items stand taller.
+4. Press **F4** once more to return to the list.
 
 ## What you learned
 
