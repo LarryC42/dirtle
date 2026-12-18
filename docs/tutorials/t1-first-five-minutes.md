@@ -8,6 +8,8 @@ By the end you will be able to open folders, go back up, find a file by typing, 
 
 Open Dirtle. You should see a list of files in the middle, quick navs on the left, and a preview on the right.
 
+![The Dirtle window](../img/overview.png)
+
 ## Step 1: Open a place
 
 1. In the left column, click **Documents**.

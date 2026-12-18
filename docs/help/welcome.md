@@ -6,6 +6,8 @@ Press **F1** at any time to open this help. Press **Esc** to close it.
 
 ## The window at a glance
 
+![The Dirtle window: quick navs on the left, the file list in the middle, the preview on the right](../img/overview.png)
+
 | Area | What it is for |
 |---|---|
 | **Title bar** | Every command as a button, plus the window controls. Drag the empty part to move the window. |
@@ -42,3 +44,4 @@ Press **F1** at any time to open this help. Press **Esc** to close it.
 - [Keyboard shortcuts](shortcuts.md)
 - [Automation with MCP](automation.md)
 - [Troubleshooting](troubleshooting.md)
+- [Licenses](licenses.md)

@@ -13,6 +13,8 @@ The status bar confirms it was added. The folder now appears at the bottom of th
 
 3. Add two or three more folders the same way.
 
+![The quick navs column](../img/quick-navs.png)
+
 ## Step 2: Jump with the nav filter
 
 Once you have more than a handful of navs, filtering is faster than scrolling.

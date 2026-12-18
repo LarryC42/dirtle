@@ -38,6 +38,8 @@ pub struct Gui {
     /// The app logo, for the title bar and the About box.
     logo: egui::TextureHandle,
     about: bool,
+    /// The About box's pictures, loaded when it first opens.
+    about_art: Option<about::Art>,
     help: Help,
     /// Folder and focused row as last drawn; a change scrolls the focused row into view.
     last_focus: Option<(Option<PathBuf>, Option<usize>)>,
@@ -103,6 +105,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 tab_rects: Vec::new(),
                 logo,
                 about: start_overlay == "about",
+                about_art: None,
                 help: {
                     // Testing aid: DIRTLE_OPEN=help or help:<topic> starts with Help showing.
                     let mut help = Help::new();
@@ -1783,7 +1786,8 @@ impl eframe::App for Gui {
 
         // About and Help sit over the window.
         if self.about {
-            match about::show(&ctx, &self.logo) {
+            let art = self.about_art.get_or_insert_with(|| about::Art::load(&ctx));
+            match about::show(&ctx, &self.logo, art) {
                 Some(AboutEvent::Close) => self.about = false,
                 Some(AboutEvent::Help(slug)) => {
                     self.about = false;

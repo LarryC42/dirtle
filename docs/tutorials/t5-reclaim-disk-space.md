@@ -12,6 +12,8 @@ Each drive shows a bar. The colour tells you how full it is: green is comfortabl
 
 2. Double-click the drive you want to investigate.
 
+![This PC, with a usage bar for each drive](../img/drives.png)
+
 ## Step 2: Let Dirtle measure
 
 The list appears immediately. In the **Size** column, folders show `…` while they are being measured, then a number.
@@ -25,6 +27,8 @@ The list appears immediately. In the **Size** column, folders show `…` while t
 
 The largest items are now at the top. The top two or three folders usually account for most of the drive.
 
+![Largest folders first](../img/sizes.png)
+
 ## Step 4: Switch to the treemap
 
 1. Press **F4** twice to reach the treemap.
@@ -32,6 +36,8 @@ The largest items are now at the top. The top two or three folders usually accou
 Each rectangle is a file or folder, and its area is its share of the space. One glance shows you where the space went.
 
 2. Hover the largest rectangle to see its name and size.
+
+![The treemap](../img/treemap.png)
 
 ## Step 5: Follow the space down
 

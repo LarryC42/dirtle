@@ -3,7 +3,9 @@
 
 use crate::theme;
 use eframe::egui::{self, Key, RichText};
-use kit_shell::markdown::MarkdownView;
+use kit_shell::markdown::{Host, MarkdownView, Picture};
+use std::collections::HashMap;
+use std::path::Path;
 
 pub struct Topic {
     pub group: &'static str,
@@ -27,6 +29,7 @@ macro_rules! topic {
 const START: &str = "Start here";
 const TUTORIALS: &str = "Tutorials";
 const REFERENCE: &str = "Reference";
+const LEGAL: &str = "Legal";
 
 /// Every help page, in reading order.
 pub const TOPICS: &[Topic] = &[
@@ -50,7 +53,53 @@ pub const TOPICS: &[Topic] = &[
     topic!(REFERENCE, "Keyboard shortcuts", "help", "shortcuts"),
     topic!(REFERENCE, "Automation with MCP", "help", "automation"),
     topic!(REFERENCE, "Troubleshooting", "help", "troubleshooting"),
+    topic!(LEGAL, "Licenses", "help", "licenses"),
+    topic!(LEGAL, "License texts", "help", "license-texts"),
 ];
+
+macro_rules! pictures {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_bytes!(concat!("../docs/img/", $name)) as &[u8])),*]
+    };
+}
+
+/// The screenshots the pages show, built into the program. Pages name them as `../img/<file>`.
+pub const PICTURES: &[(&str, &[u8])] = pictures![
+    "about.png",
+    "drives.png",
+    "filter.png",
+    "help.png",
+    "icons.png",
+    "overview.png",
+    "preview.png",
+    "quick-navs.png",
+    "sizes.png",
+    "tabs.png",
+    "titlebar-1.png",
+    "titlebar-2.png",
+    "treemap.png",
+];
+
+/// Gives the Markdown view its pictures, decoding each the first time a page shows it.
+struct Shots<'a>(&'a mut HashMap<&'static str, Option<egui::TextureHandle>>);
+
+impl Host for Shots<'_> {
+    fn picture(&mut self, ctx: &egui::Context, path: &Path) -> Picture {
+        let wanted = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let Some(&(name, bytes)) = PICTURES.iter().find(|(n, _)| *n == wanted) else {
+            return Picture::Failed(format!("No picture named {wanted}"));
+        };
+        let texture = self.0.entry(name).or_insert_with(|| {
+            let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            Some(ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR))
+        });
+        match texture {
+            Some(t) => Picture::Ready(t.id(), t.resolution_vec2()),
+            None => Picture::Failed(format!("Could not read {name}")),
+        }
+    }
+}
 
 /// The index of the topic a link points at, and its `#anchor` if it has one.
 /// Links look like `filter.md` or `filter.md#typed-paths`.
@@ -88,6 +137,7 @@ pub struct Help {
     view: MarkdownView,
     /// Puts the keyboard in the search box on the frame the window opens.
     focus_search: bool,
+    shots: HashMap<&'static str, Option<egui::TextureHandle>>,
 }
 
 impl Help {
@@ -97,8 +147,9 @@ impl Help {
             current: 0,
             loaded: None,
             query: String::new(),
-            view: MarkdownView::new().max_width(720.0),
+            view: MarkdownView::new().max_width(720.0).base("help"),
             focus_search: false,
+            shots: HashMap::new(),
         }
     }
 
@@ -119,7 +170,7 @@ impl Help {
     }
 
     fn load(&mut self, anchor: Option<&str>) {
-        self.view = MarkdownView::new().max_width(720.0);
+        self.view = MarkdownView::new().max_width(720.0).base("help");
         self.view.set_id_salt(("help page", self.current));
         self.view.set_markdown(TOPICS[self.current].text);
         if let Some(a) = anchor {
@@ -140,7 +191,7 @@ impl Help {
             .id(egui::Id::unique("dirtle help window"))
             .open(&mut open)
             .collapsible(false)
-            .default_size([940.0, 640.0])
+            .default_size([1060.0, 660.0])
             .min_size([620.0, 360.0])
             .show(ctx, |ui| {
                 let height = ui.available_height();
@@ -218,7 +269,7 @@ impl Help {
         if self.loaded != Some(self.current) {
             self.load(None);
         }
-        if let Some(link) = self.view.show(ui) {
+        if let Some(link) = self.view.show_with(ui, &mut Shots(&mut self.shots)) {
             if let Some((index, anchor)) = resolve_link(&link) {
                 self.current = index;
                 self.load(anchor);
@@ -247,6 +298,10 @@ mod tests {
                 let end = rest.find(')').expect("unclosed link");
                 let link = &rest[..end];
                 if link.starts_with("http") || link.starts_with('#') {
+                    continue;
+                }
+                if let Some(picture) = link.strip_prefix("../img/") {
+                    assert!(PICTURES.iter().any(|(n, _)| *n == picture), "{}: no picture {picture}", t.slug);
                     continue;
                 }
                 assert!(resolve_link(link).is_some(), "{}: broken link {link}", t.slug);

@@ -16,12 +16,16 @@ One row per item, with four columns: **Name**, **Modified**, **Type** and **Size
 
 Folder sizes appear as they are measured. A `…` means that folder is still being measured. See [Folder sizes](folder-sizes.md).
 
+![List view](../img/overview.png)
+
 ## Large icons
 
 A grid of tiles. Pictures show their thumbnail; everything else shows its Windows icon. Programs show their own icon.
 
 - **Left** / **Right** move one tile. **Up** / **Down** move one row.
 - Long names are shortened with `…`. The full name is in the [preview pane](preview.md).
+
+![Large icons view, with a thumbnail for each picture](../img/icons.png)
 
 ## Treemap
 
@@ -33,6 +37,8 @@ Every item is a rectangle sized by how much space it uses. Big rectangles are bi
 - Use the buttons above the treemap to go up one level or return to the tab's folder.
 
 Looking inside a folder in the treemap does not change the tab's folder. Items with no size yet, and empty files, are not drawn.
+
+![The treemap of the Windows folder](../img/treemap.png)
 
 ## Icons and thumbnails load in the background
 

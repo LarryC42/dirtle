@@ -4,6 +4,8 @@ The preview pane shows a large view of the selected item, on the right side of t
 
 Press **Ctrl+P** to show or hide it, or use the last view button in the title bar. Drag its left edge to resize it.
 
+![The preview pane showing a picture and its details](../img/preview.png)
+
 ## What it shows
 
 **For pictures**, a large thumbnail. Dirtle previews PNG, JPEG, GIF, BMP and WebP files.

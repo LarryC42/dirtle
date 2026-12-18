@@ -4,6 +4,8 @@ Quick navs are one-click shortcuts to places you use often. They live in the lef
 
 Press **Ctrl+B** to show or hide the column, or use the first button in the title bar.
 
+![The quick navs column](../img/quick-navs.png)
+
 ## What is in the list
 
 **Built-in places** are always there:

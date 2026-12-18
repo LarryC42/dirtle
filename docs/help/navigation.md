@@ -33,6 +33,8 @@ Each tab is its own folder with its own history, selection and filter.
 - Hover a tab to show its **X**, then click it to close that tab.
 - The last tab cannot be closed, so it never shows an X.
 
+![The tab strip with the current path beside it](../img/tabs.png)
+
 ## The current path
 
 The path beside the tabs shows where you are. It is plain text, not an edit box.
@@ -54,6 +56,8 @@ Each drive shows its free space, total size, and a bar for how full it is:
 | Red | 90% or more |
 
 Double-click a drive to open it.
+
+![This PC, with a usage bar for each drive](../img/drives.png)
 
 ## See also
 

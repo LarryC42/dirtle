@@ -11,6 +11,8 @@ Type any part of a name. The list narrows to items whose name contains what you 
 - Press **Esc** to clear the filter.
 - When the box gets the keyboard, its text is selected. Typing replaces it; press **End** to keep it and add more.
 
+![Typing sys in the filter narrows the Windows folder to eight items](../img/filter.png)
+
 ## Moving through the list from the filter
 
 You do not have to leave the box to move the selection.

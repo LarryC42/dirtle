@@ -15,6 +15,8 @@ You will walk three folders deep without touching the mouse.
 
 That is the core rhythm of Dirtle: **type, Enter, type, Enter**.
 
+![A filter of sys in the Windows folder](../img/filter.png)
+
 ## Step 2: Come back up, with your filters
 
 1. Press **Backspace**. You go up one folder.

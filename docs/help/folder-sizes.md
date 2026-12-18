@@ -18,6 +18,8 @@ Sizes are measured using several processor cores at once, so even large trees fi
 
 Click the **Size** heading in the list to put the largest items first. Click again to reverse. Folders still being measured sort as empty until their size arrives.
 
+![The Windows folder sorted by size, largest first](../img/sizes.png)
+
 ## The treemap
 
 The [treemap view](views.md#treemap) draws the same sizes as a picture. Press **F4** until you see it.
@@ -27,6 +29,8 @@ The [treemap view](views.md#treemap) draws the same sizes as a picture. Press **
 - The **up** button above the treemap goes back one level. The **X** button returns to the tab's folder.
 
 The treemap is the quickest way to answer "what is filling this drive?" The tutorial [Reclaim disk space](t5-reclaim-disk-space.md) walks through it.
+
+![The treemap of the Windows folder: the biggest rectangles are the biggest folders](../img/treemap.png)
 
 ## What counts
 
