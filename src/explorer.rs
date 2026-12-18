@@ -1045,7 +1045,8 @@ impl Explorer {
                     t.ascending = !t.ascending;
                 } else {
                     t.sort = k;
-                    t.ascending = true;
+                    // Sizes and dates start with the largest and newest, which is what people look for.
+                    t.ascending = !matches!(k, SortKey::Size | SortKey::Modified);
                 }
                 self.rebuild_active();
             }

@@ -1,6 +1,9 @@
 //! egui front end. It only draws `Explorer` state and turns user input into `Action`s.
 
 use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, ViewMode, Visibility};
+use crate::about::{self, AboutEvent};
+use crate::help::Help;
+use crate::theme;
 use crate::thumbs::Thumbs;
 use kit_shell::radial::{self, Outcome};
 use kit_shell::titlebar::{command_for, WindowAction};
@@ -35,6 +38,7 @@ pub struct Gui {
     /// The app logo, for the title bar and the About box.
     logo: egui::TextureHandle,
     about: bool,
+    help: Help,
     /// Folder and focused row as last drawn; a change scrolls the focused row into view.
     last_focus: Option<(Option<PathBuf>, Option<usize>)>,
     toast: Option<(String, bool, Instant)>,
@@ -77,6 +81,9 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
         Box::new(move |cc| {
             // Lets `file://` image URIs load and decode (thumbnails in the preview pane).
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
+            // Testing aid: DIRTLE_OPEN=about starts with the About box showing.
+            let start_overlay = std::env::var("DIRTLE_OPEN").unwrap_or_default();
             // The logo for the title bar and the About box.
             let logo = match &icon {
                 Some(i) => cc.egui_ctx.load_texture(
@@ -95,7 +102,15 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 radial: None,
                 tab_rects: Vec::new(),
                 logo,
-                about: false,
+                about: start_overlay == "about",
+                help: {
+                    // Testing aid: DIRTLE_OPEN=help or help:<topic> starts with Help showing.
+                    let mut help = Help::new();
+                    if let Some(topic) = start_overlay.strip_prefix("help") {
+                        help.open_at(topic.trim_start_matches(':'));
+                    }
+                    help
+                },
                 toast: None,
                 preview: true,
                 navs: NavStore::load(),
@@ -127,6 +142,11 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
         state.cursor.set_char_range(Some(all));
         state.store(ctx, id);
     }
+}
+
+/// Files on the clipboard, as text: one path per line.
+fn clipboard_text(paths: &[PathBuf]) -> String {
+    paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the filter text is meant as a path: it has a separator or a drive.
@@ -235,6 +255,7 @@ enum Icon {
     Restore,
     Launch,
     Info,
+    Help,
 }
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
@@ -362,6 +383,9 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
             line((0.4, 0.6), (0.88, 0.12));
             line((0.5, 0.12), (0.88, 0.12));
             line((0.88, 0.12), (0.88, 0.5));
+        }
+        Icon::Help => {
+            p.text(r.center(), Align2::CENTER_CENTER, "?", egui::FontId::proportional(r.height() * 1.05), color);
         }
         Icon::Info => {
             line((0.5, 0.42), (0.5, 0.84));
@@ -776,13 +800,7 @@ fn row_icon(ui: &mut egui::Ui, e: &explorer::Entry, thumbs: &mut Thumbs) {
     const SIDE: f32 = 18.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(SIDE, SIDE), egui::Sense::hover());
     if e.is_parent {
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            "⬆",
-            egui::FontId::proportional(14.0),
-            ui.visuals().text_color(),
-        );
+        draw_icon(ui.painter(), rect.shrink(2.0), Icon::Up, theme::ACCENT_LIGHT);
         return;
     }
     let is_image = !e.is_dir && IMAGE_EXTS.contains(&e.ext.as_str());
@@ -1151,13 +1169,37 @@ fn keys(
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
             out.push(Action::SelectAll);
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::C)) {
+    }
+    // Ctrl+C, Ctrl+X and Ctrl+V arrive as copy, cut and paste events rather than key presses.
+    // With an empty filter they act on files. A paste is a file paste only when the clipboard
+    // still holds the paths Dirtle put there; any other text goes into the filter (a pasted path).
+    if filter_empty && dir_keys {
+        let ours = ex.clipboard.as_ref().map(|(_, paths)| clipboard_text(paths));
+        let (mut copy, mut cut, mut paste) = (false, false, false);
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Copy => {
+                    copy = true;
+                    false
+                }
+                egui::Event::Cut => {
+                    cut = true;
+                    false
+                }
+                egui::Event::Paste(text) if ours.as_deref() == Some(text.trim()) => {
+                    paste = true;
+                    false
+                }
+                _ => true,
+            });
+        });
+        if copy {
             out.push(Action::Copy(ex.targets()));
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::X)) {
+        if cut {
             out.push(Action::Cut(ex.targets()));
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::V)) {
+        if paste {
             out.push(Action::Paste);
         }
     }
@@ -1262,6 +1304,28 @@ impl eframe::App for Gui {
             self.filter_edit = guard.active_tab().filter.clone();
         }
 
+        // Help (F1) and About sit over the window. While one is open it owns the keyboard:
+        // list keys are off and the filters do not pull focus back.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.help.toggle();
+        }
+        if (self.help.open || self.about) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.about {
+                self.about = false;
+            } else {
+                self.help.open = false;
+            }
+        }
+        let overlay = self.help.open || self.about;
+        if self.about {
+            // Nothing in the About box takes text, so typing must not reach the filter behind it.
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+
         // Global toggles.
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::B)) {
             self.navs_open = !self.navs_open;
@@ -1280,7 +1344,8 @@ impl eframe::App for Gui {
             }
 
         // Tab / Shift+Tab switch between the quick-navs filter and the folder filter.
-        let tab_key = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::SHIFT, Key::Tab));
+        let tab_key = !overlay
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::SHIFT, Key::Tab));
         if tab_key && matches!(self.prompt, Prompt::None) {
             self.nav_focused = !self.nav_focused;
             if self.nav_focused {
@@ -1302,7 +1367,7 @@ impl eframe::App for Gui {
         // One of the two filters always has focus; Tab moves it between them.
         // Only the two filter boxes take the keyboard: any other widget that gains focus (Tab
         // moves focus through buttons by default) hands it straight back to the right filter.
-        if matches!(self.prompt, Prompt::None) {
+        if matches!(self.prompt, Prompt::None) && !overlay {
             let want = if self.nav_focused { nav_filter_id() } else { filter_id() };
             if focused != Some(want) {
                 ctx.memory_mut(|m| m.request_focus(want));
@@ -1315,18 +1380,14 @@ impl eframe::App for Gui {
         let visible = visible_navs(&all, &self.nav_filter);
         let mut scroll = std::mem::take(&mut self.scroll_to_focus);
         let grid_cols = if guard.view == ViewMode::Icons { self.icon_cols } else { 1 };
-        let mut actions: Vec<Action> = keys(
-            &ctx,
-            &guard,
-            &mut self.prompt,
-            &mut self.filter_edit,
-            &mut scroll,
-            !self.nav_focused,
-            grid_cols,
-        );
+        let mut actions: Vec<Action> = if overlay {
+            Vec::new()
+        } else {
+            keys(&ctx, &guard, &mut self.prompt, &mut self.filter_edit, &mut scroll, !self.nav_focused, grid_cols)
+        };
         self.scroll_to_focus = scroll;
         let mut menu: Vec<Action> = Vec::new();
-        if self.nav_focused && self.navs_open && matches!(self.prompt, Prompt::None) {
+        if self.nav_focused && self.navs_open && matches!(self.prompt, Prompt::None) && !overlay {
             self.nav_keys(&ctx, &all, &visible, &mut menu);
         }
         let ex: &Explorer = &guard;
@@ -1335,11 +1396,11 @@ impl eframe::App for Gui {
         kit_shell::titlebar::resize_grip(ui.ctx());
 
         // --- Title bar: the commands, then the window controls. The empty middle drags the window.
-        egui::Panel::top("titlebar").show(ui, |ui| {
+        egui::Panel::top("titlebar").frame(theme::chrome_frame()).show(ui, |ui| {
             let maximised = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
             ui.horizontal(|ui| {
                 ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(18.0, 18.0)));
-                ui.strong("Dirtle");
+                ui.label(RichText::new("Dirtle").strong().size(15.0).color(theme::TEXT_STRONG));
                 ui.separator();
                 let t = ex.active_tab();
                 if icon_button(ui, Icon::Sidebar, "Quick navs panel", "Ctrl+B", true, self.navs_open).clicked() {
@@ -1398,10 +1459,14 @@ impl eframe::App for Gui {
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
                     self.preview = !self.preview;
                 }
+                ui.separator();
+                if icon_button(ui, Icon::Help, "Help: reference topics and tutorials", "F1", true, self.help.open).clicked() {
+                    self.help.toggle();
+                }
                 if icon_button(ui, Icon::Info, "About Dirtle", "", true, self.about).clicked() {
                     self.about = !self.about;
                 }
-                let drag_w = (ui.available_width() - 3.0 * 46.0).max(0.0);
+                let drag_w = (ui.available_width() - 3.0 * (46.0 + ui.spacing().item_spacing.x)).max(0.0);
                 let (_, drag) = ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::click_and_drag());
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::StartDrag, maximised));
@@ -1456,7 +1521,7 @@ impl eframe::App for Gui {
                 // The path is plain text: clicking it copies it to the clipboard.
                 let t = ex.active_tab();
                 let path = t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "This PC".into());
-                let label = egui::Label::new(RichText::new(&path).monospace())
+                let label = egui::Label::new(RichText::new(&path).monospace().color(theme::TEXT_WEAK))
                     .selectable(false)
                     .sense(egui::Sense::click());
                 if ui.add(label).on_hover_text("Click to copy the path").clicked() {
@@ -1500,7 +1565,7 @@ impl eframe::App for Gui {
         });
 
         // --- Status bar
-        egui::Panel::bottom("status").show(ui, |ui| {
+        egui::Panel::bottom("status").frame(theme::chrome_frame()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let t = ex.active_tab();
                 let sizes = ex.sizes.lock().unwrap();
@@ -1530,13 +1595,16 @@ impl eframe::App for Gui {
                 if t.loading {
                     text += " · loading…";
                 }
-                ui.label(text);
+                ui.label(RichText::new(text).color(theme::TEXT_WEAK));
                 if let Some((msg, err, at)) = &self.toast
                     && at.elapsed().as_secs() < 6
                 {
                     let rt = RichText::new(msg);
-                    ui.label(if *err { rt.color(egui::Color32::LIGHT_RED) } else { rt });
+                    ui.label(if *err { rt.color(egui::Color32::LIGHT_RED) } else { rt.color(theme::ACCENT_LIGHT) });
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("F1 Help").small().color(theme::TEXT_WEAK));
+                });
             });
         });
 
@@ -1713,25 +1781,19 @@ impl eframe::App for Gui {
                 });
         });
 
-        // About box, from the title bar.
+        // About and Help sit over the window.
         if self.about {
-            let mut open = self.about;
-            egui::Window::new("About Dirtle")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(&ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(64.0, 64.0)));
-                        ui.vertical(|ui| {
-                            ui.heading("Dirtle");
-                            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                            ui.label("A fast, multi-tab file explorer.");
-                        });
-                    });
-                });
-            self.about = open;
+            match about::show(&ctx, &self.logo) {
+                Some(AboutEvent::Close) => self.about = false,
+                Some(AboutEvent::Help(slug)) => {
+                    self.about = false;
+                    self.help.open_at(slug);
+                }
+                Some(AboutEvent::Copied(msg)) => self.toast = Some((msg, false, Instant::now())),
+                None => {}
+            }
         }
+        self.help.show(&ctx);
 
         // The right-click dial. Its picks do what the matching toolbar button does.
         if let Some(at) = self.radial {
@@ -1782,6 +1844,13 @@ impl eframe::App for Gui {
         }
         actions.extend(menu);
         for a in actions {
+            // Copied and cut files also go to the Windows clipboard, as their paths. That text
+            // is how a later Ctrl+V knows the clipboard still holds files.
+            if let Action::Copy(paths) | Action::Cut(paths) = &a
+                && !paths.is_empty()
+            {
+                ctx.copy_text(clipboard_text(paths));
+            }
             if let Err(e) = guard.apply(a) {
                 self.toast = Some((e, true, Instant::now()));
             }

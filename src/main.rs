@@ -3,6 +3,7 @@
 //! Modes:
 //! - `dirtle`            open the window
 //! - `dirtle --mcp`      MCP server on stdin/stdout, no window
+//! - `dirtle <folder>`    open the window at that folder
 //! - `dirtle --mcp --show`  MCP server, and the window mirrors its state
 //!
 //! This is a GUI-subsystem program on Windows, so it never opens a console window.
@@ -17,12 +18,15 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod about;
 mod explorer;
+mod help;
 mod navs;
 mod rules;
 mod mcp;
 mod scan;
 mod shell;
+mod theme;
 mod thumbs;
 mod ui;
 
@@ -39,6 +43,12 @@ fn main() {
     }
 
     let ex = Arc::new(Mutex::new(Explorer::new()));
+    // `dirtle <folder>` opens the window at that folder.
+    if let Some(dir) = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from)
+        && dir.is_dir()
+    {
+        let _ = ex.lock().unwrap().apply(explorer::Action::Navigate(Some(dir)));
+    }
     if mcp_mode && !show {
         // Headless: the MCP client owns stdin/stdout.
         mcp::serve(ex);

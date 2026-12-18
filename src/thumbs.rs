@@ -81,7 +81,10 @@ impl Thumbs {
     /// own; everything else shares one icon per extension.
     pub fn icon(&mut self, path: &Path, is_dir: bool) -> Option<&TextureHandle> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let key = if is_dir {
+        let key = if is_dir && path.parent().is_none() {
+            // A drive has its own icon; it must not stand in for ordinary folders.
+            format!("drive:{}", path.display())
+        } else if is_dir {
             "folder".to_string()
         } else if matches!(ext.as_str(), "exe" | "lnk" | "ico" | "scr" | "msi" | "url") {
             format!("file:{}", path.display())
