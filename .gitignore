@@ -1,0 +1,17 @@
+# Build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local settings and secrets
+.claude/settings.local.json
+.env
+.env.*
