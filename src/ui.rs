@@ -2123,7 +2123,8 @@ impl eframe::App for Gui {
                 let sizes = ex.sizes.lock().unwrap();
                 let thumbs = &mut self.thumbs;
                 let mut icon = |path: &Path, is_dir: bool| thumbs.icon(path, is_dir).map(|t| t.id());
-                crate::cone::show(ui, ex.cone.tree.as_ref(), ex.cone.loading, &sizes, &mut self.cone, &mut icon, &mut menu);
+                let shown: Vec<&Path> = t.view.iter().map(|&i| &t.entries[i]).filter(|e| !e.is_parent).map(|e| e.path.as_path()).collect();
+                crate::cone::show(ui, &ex.cone, &sizes, &mut self.cone, &shown, &mut icon, &mut menu);
                 return;
             }
             if ex.view == ViewMode::Types {

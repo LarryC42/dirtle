@@ -109,7 +109,9 @@ A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder
 | Turn the tree by hand | Drag up or down on the background |
 | Zoom | Scroll the mouse wheel |
 
-The tree is two levels deep. Each ring shows at most 40 items, folders first; a note at the top says how many are not drawn. Go into a folder to see more of it. Drag and drop does not work in this view.
+The first ring shows what the list shows: the filter, the hidden-items setting and the sort order all apply to it. The inner rings are not filtered.
+
+The tree is two levels deep. Each ring shows at most 40 items; a note at the top says how many are not drawn. Type in the filter, or go into a folder, to see the rest. Drag and drop does not work in this view.
 
 ![The cone tree of a project folder](../img/cone.png)
 

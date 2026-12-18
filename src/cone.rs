@@ -26,8 +26,9 @@ pub struct Node {
     pub more: usize,
 }
 
-/// Reads `dir` into a node, `depth` levels down. Folders come first, then names in order.
-pub fn read(dir: &Path, depth: usize, hidden: bool) -> Node {
+/// Reads `dir` into a node, `depth` levels down, keeping at most `cap` of its items (the
+/// levels below keep `MAX_KIDS`). Folders come first, then names in order.
+pub fn read(dir: &Path, depth: usize, hidden: bool, cap: usize) -> Node {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
     let mut node = Node { name, path: dir.to_path_buf(), is_dir: true, size: 0, kids: Vec::new(), more: 0 };
     if depth == 0 {
@@ -41,11 +42,11 @@ pub fn read(dir: &Path, depth: usize, hidden: bool) -> Node {
         true
     });
     found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-    node.more = found.len().saturating_sub(MAX_KIDS);
-    for (name, is_dir, link, size) in found.into_iter().take(MAX_KIDS) {
+    node.more = found.len().saturating_sub(cap);
+    for (name, is_dir, link, size) in found.into_iter().take(cap) {
         let path = dir.join(&name);
         node.kids.push(if is_dir && !link {
-            read(&path, depth - 1, hidden)
+            read(&path, depth - 1, hidden, MAX_KIDS)
         } else {
             Node { name, path, is_dir, size, kids: Vec::new(), more: 0 }
         });
@@ -74,7 +75,8 @@ impl Cone {
             let (tx, rx) = mpsc::channel();
             self.rx = Some(rx);
             std::thread::spawn(move || {
-                let _ = tx.send(read(&root, 2, hidden));
+                // Everything in the folder itself is kept: the view picks what to show, by the filter.
+                let _ = tx.send(read(&root, 2, hidden, usize::MAX));
             });
         }
     }
@@ -110,11 +112,13 @@ pub struct State {
     turning: bool,
     /// The node last clicked: (rim place, inner place).
     picked: Option<(usize, Option<usize>)>,
+    /// How many cards the main rim had, to notice the filter changing it.
+    rim: usize,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None }
+        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0 }
     }
 }
 
@@ -210,13 +214,14 @@ fn shade(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
 }
 
 /// Draws the tree and turns clicks into actions.
-/// `icon` gives the picture for a path, once it has been fetched.
+/// `shown` is what the folder's list shows, in its order: the filter, hidden items and sorting
+/// all apply to the main rim. `icon` gives the picture for a path, once it has been fetched.
 pub fn show(
     ui: &mut egui::Ui,
-    tree: Option<&Node>,
-    loading: bool,
+    cone: &Cone,
     sizes: &HashMap<PathBuf, u64>,
     st: &mut State,
+    shown: &[&Path],
     icon: &mut dyn FnMut(&Path, bool) -> Option<egui::TextureId>,
     out: &mut Vec<Action>,
 ) {
@@ -226,7 +231,8 @@ pub fn show(
     let floor = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - rect.height() * 0.24), rect.max);
     shade(&painter, Rect::from_min_max(rect.min, floor.right_top()), SKY_TOP, SKY_LOW);
     shade(&painter, floor, FLOOR_FAR, FLOOR_NEAR);
-    let Some(tree) = tree else {
+    let loading = cone.loading;
+    let Some(tree) = cone.tree.as_ref() else {
         painter.text(rect.center(), Align2::CENTER_CENTER, if loading { "Reading the folders…" } else { "Open a folder to see its tree." }, egui::FontId::proportional(15.0), Color32::WHITE);
         return;
     };
@@ -243,7 +249,19 @@ pub fn show(
     }
     let spin = ctx.animate_value_with_time(id.with("spin"), st.spin, if st.turning { 0.0 } else { 0.7 });
 
-    let n = tree.kids.len().max(1);
+    // The main rim holds what the list holds, as far as there is room.
+    let by_path: HashMap<&Path, &Node> = tree.kids.iter().map(|k| (k.path.as_path(), k)).collect();
+    let matching: Vec<&Node> = shown.iter().filter_map(|p| by_path.get(p).copied()).collect();
+    let rim_more = matching.len().saturating_sub(MAX_KIDS);
+    let kids: Vec<&Node> = matching.into_iter().take(MAX_KIDS).collect();
+    if st.rim != kids.len() {
+        // A different set of cards: forget which was picked and where the tree had turned to.
+        st.rim = kids.len();
+        st.picked = None;
+        st.spin = 0.0;
+        st.sub.clear();
+    }
+    let n = kids.len().max(1);
     // Inner cones are as wide as their neighbours on the rim allow.
     let r2 = (R1 * (TAU / 2.0 / n as f32).sin() * 1.5).clamp(0.22, 0.6);
     let room = Rect::from_min_max(rect.min, floor.right_top());
@@ -257,8 +275,8 @@ pub fn show(
     let root_at = (0.0, 0.0, 0.0);
     pieces.push((9.0, Piece::Cone { apex: root_at, radius: R1 }));
     pieces.push((-9.0, Piece::Card { node: tree, at: root_at, from: root_at, level: 0, place: (usize::MAX, None), biggest: 0 }));
-    let biggest = tree.kids.iter().map(size_of).max().unwrap_or(0);
-    for (i, kid) in tree.kids.iter().enumerate() {
+    let biggest = kids.iter().map(|k| size_of(k)).max().unwrap_or(0);
+    for (i, kid) in kids.iter().copied().enumerate() {
         let a = spin + i as f32 * TAU / n as f32;
         let at = (1.0, R1 * a.sin(), -R1 * a.cos());
         pieces.push((at.2, Piece::Card { node: kid, at, from: root_at, level: 1, place: (i, None), biggest }));
@@ -369,12 +387,13 @@ pub fn show(
             }
         }
     }
-    let hidden: usize = tree.more + tree.kids.iter().map(|k| k.more).sum::<usize>();
+    let hidden: usize = rim_more + kids.iter().map(|k| k.more).sum::<usize>();
     if hidden > 0 {
         painter.text(rect.left_top() + egui::vec2(10.0, 8.0), Align2::LEFT_TOP, format!("Each cone shows its first {MAX_KIDS} items. {hidden} more are not drawn."), egui::FontId::proportional(12.0), Color32::from_white_alpha(170));
     }
-    if tree.kids.is_empty() {
-        painter.text(room.center() + egui::vec2(0.0, 40.0), Align2::CENTER_CENTER, "This folder is empty.", egui::FontId::proportional(15.0), Color32::WHITE);
+    if kids.is_empty() {
+        let why = if tree.kids.is_empty() { "This folder is empty." } else { "Nothing here matches the filter." };
+        painter.text(room.center() + egui::vec2(0.0, 40.0), Align2::CENTER_CENTER, why, egui::FontId::proportional(15.0), Color32::WHITE);
     }
 
     // The nearest card under the pointer is the last one drawn there.
@@ -399,7 +418,7 @@ pub fn show(
             st.picked = Some(*place);
             st.spin = nearest_turn(spin, -(place.0 as f32) * TAU / n as f32);
             if let Some(j) = place.1 {
-                let m = tree.kids[place.0].kids.len().max(1);
+                let m = kids[place.0].kids.len().max(1);
                 let now = *st.sub.get(&place.0).unwrap_or(&0.0);
                 st.sub.insert(place.0, nearest_turn(now, -(j as f32) * TAU / m as f32));
             } else {
@@ -438,19 +457,19 @@ mod tests {
         std::fs::write(dir.join(".secret"), "x").unwrap();
         std::fs::write(dir.join("zeta/inner.rs"), "fn").unwrap();
         std::fs::write(dir.join("zeta/deep/too-far.txt"), "x").unwrap();
-        let tree = read(&dir, 2, false);
+        let tree = read(&dir, 2, false, MAX_KIDS);
         let names: Vec<&str> = tree.kids.iter().map(|k| k.name.as_str()).collect();
         assert_eq!(names, ["zeta", "alpha.txt"]);
         assert_eq!(tree.kids[1].size, 5);
         let inner: Vec<&str> = tree.kids[0].kids.iter().map(|k| k.name.as_str()).collect();
         assert_eq!(inner, ["deep", "inner.rs"]);
         assert!(tree.kids[0].kids[0].kids.is_empty(), "only two levels are read");
-        assert_eq!(read(&dir, 2, true).kids.len(), 3);
+        assert_eq!(read(&dir, 2, true, MAX_KIDS).kids.len(), 3);
 
         for k in 0..MAX_KIDS + 5 {
             std::fs::write(dir.join(format!("zeta/f{k:03}.bin")), "").unwrap();
         }
-        let full = read(&dir, 2, false);
+        let full = read(&dir, 2, false, MAX_KIDS);
         assert_eq!(full.kids[0].kids.len(), MAX_KIDS);
         assert_eq!(full.kids[0].more, 7);
         std::fs::remove_dir_all(&dir).unwrap();
