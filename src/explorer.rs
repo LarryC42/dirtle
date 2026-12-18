@@ -212,6 +212,8 @@ pub struct Tab {
     pub sort: SortKey,
     pub ascending: bool,
     pub filter: String,
+    /// The filter each folder had when it was last left, restored when navigating back to it.
+    pub folder_filters: HashMap<Loc, String>,
     pub error: Option<String>,
     pub loading: bool,
     rx: Option<Receiver<LoadMsg>>,
@@ -235,6 +237,7 @@ impl Tab {
             sort: SortKey::Name,
             ascending: true,
             filter: String::new(),
+            folder_filters: HashMap::new(),
             error: None,
             loading: false,
             rx: None,
@@ -258,7 +261,18 @@ impl Tab {
         }
     }
 
+    /// Keeps the current folder's filter for when the user comes back to it.
+    fn remember_filter(&mut self) {
+        let here = self.cur().clone();
+        if self.filter.is_empty() {
+            self.folder_filters.remove(&here);
+        } else {
+            self.folder_filters.insert(here, self.filter.clone());
+        }
+    }
+
     fn push(&mut self, loc: Loc) {
+        self.remember_filter();
         self.history.truncate(self.index + 1);
         self.history.push(loc);
         if self.history.len() > MAX_HISTORY {
@@ -273,6 +287,7 @@ impl Tab {
         if next < 0 || next >= self.history.len() as isize {
             return false;
         }
+        self.remember_filter();
         self.index = next as usize;
         self.reset_location();
         true
@@ -284,7 +299,7 @@ impl Tab {
         self.selected.clear();
         self.focus = None;
         self.anchor = None;
-        self.filter.clear();
+        self.filter = self.folder_filters.get(self.cur()).cloned().unwrap_or_default();
         self.error = None;
         self.pending_select = None;
     }

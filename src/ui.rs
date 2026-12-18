@@ -96,9 +96,10 @@ fn nav_filter_id() -> egui::Id {
 
 /// Puts the caret at the end of a text box. Focusing a box otherwise selects all of its text,
 /// so the next keystroke would replace the whole filter.
-fn caret_to_end(ctx: &egui::Context, id: egui::Id, len: usize) {
+fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(len))));
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(len));
+        state.cursor.set_char_range(Some(all));
         state.store(ctx, id);
     }
 }
@@ -1126,7 +1127,8 @@ impl Gui {
                 }
                 if resp.clicked() {
                     self.nav_focus = Some(vi);
-                    self.nav_focused = true;
+                    // Navigating hands the keyboard to the folder filter.
+                    self.nav_focused = false;
                     menu.push(Action::Navigate(nav.path.clone()));
                 }
                 if nav.user {
@@ -1201,6 +1203,8 @@ impl eframe::App for Gui {
             let want = if self.nav_focused { nav_filter_id() } else { filter_id() };
             if focused != Some(want) {
                 ctx.memory_mut(|m| m.request_focus(want));
+                let len = if want == filter_id() { self.filter_edit.chars().count() } else { self.nav_filter.chars().count() };
+                select_all_text(&ctx, want, len);
             }
         }
 
@@ -1356,7 +1360,7 @@ impl eframe::App for Gui {
                             .hint_text("Filter navs"),
                     );
                     if nav_edit.gained_focus() {
-                        caret_to_end(ui.ctx(), nav_filter_id(), self.nav_filter.chars().count());
+                        select_all_text(ui.ctx(), nav_filter_id(), self.nav_filter.chars().count());
                     }
                     if nav_edit.changed() {
                         // A new filter starts on the first nav, as the folder list does.
@@ -1370,7 +1374,7 @@ impl eframe::App for Gui {
                         .hint_text("Filter files and folders"),
                 );
                 if folder.gained_focus() {
-                    caret_to_end(ui.ctx(), filter_id(), self.filter_edit.chars().count());
+                    select_all_text(ui.ctx(), filter_id(), self.filter_edit.chars().count());
                 }
                 if folder.changed() {
                     menu.push(Action::SetFilter(self.filter_edit.clone()));
