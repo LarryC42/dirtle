@@ -1205,6 +1205,19 @@ fn keys(
         return out;
     }
 
+    // The cone tree: Up and Down turn the cone a card at a time, round and round. The card at
+    // the front is the focused item, so Enter goes into it.
+    if ex.view == ViewMode::Cone {
+        let rim: Vec<usize> = (0..t.view.len()).filter(|&vi| !t.entries[t.view[vi]].is_parent).take(crate::cone::MAX_KIDS).collect();
+        let at = t.focus.and_then(|f| rim.iter().position(|&vi| vi == f));
+        let step = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown) as isize - i.consume_key(Modifiers::NONE, Key::ArrowUp) as isize);
+        // With nothing on the rim focused (just arrived, say), the front card is.
+        let to = if step != 0 || at.is_none() { crate::cone::step_card(at, step, rim.len()) } else { None };
+        if let Some(i) = to {
+            out.push(Action::SelectRow { index: rim[i], ctrl: false, shift: false });
+        }
+    }
+
     // A row is always focused when the list has rows, so movement has a base.
     let base = t.focus.map(|f| f as isize).unwrap_or(0);
     if let Some(index) = list_move(ctx, base, t.view.len(), cols) {
@@ -2236,13 +2249,14 @@ impl eframe::App for Gui {
             if ex.view == ViewMode::Cone {
                 ui.horizontal(|ui| {
                     ui.strong("Cone tree");
-                    ui.add(egui::Label::new(RichText::new("Click a card to bring it to the front. Drag up or down to turn the tree. Scroll to zoom.").weak()).truncate());
+                    ui.add(egui::Label::new(RichText::new("Up and Down turn the tree; Enter opens the card at the front. Click a card to bring it there. Scroll to zoom.").weak()).truncate());
                 });
                 let sizes = ex.sizes.lock().unwrap();
                 let thumbs = &mut self.thumbs;
                 let mut icon = |path: &Path, is_dir: bool| thumbs.icon(path, is_dir).map(|t| t.id());
                 let shown: Vec<&Path> = t.view.iter().map(|&i| &t.entries[i]).filter(|e| !e.is_parent).map(|e| e.path.as_path()).collect();
-                crate::cone::show(ui, &ex.cone, &sizes, &mut self.cone, &shown, &mut icon, &mut menu);
+                let front = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei]).filter(|e| !e.is_parent).map(|e| e.path.as_path());
+                crate::cone::show(ui, &ex.cone, &sizes, &mut self.cone, &shown, front, &mut icon, &mut menu);
                 return;
             }
             if ex.view == ViewMode::Types {

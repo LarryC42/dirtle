@@ -82,10 +82,14 @@ A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder
 
 | To | Do this |
 |---|---|
+| Turn the tree one card at a time | **Down** or **Up**. It goes round and round. |
+| Go into the folder at the front, or open the file there | **Enter** |
 | Bring a card to the front | Click it. The tree turns. |
 | Go into a folder, or open a file | Double-click the card |
-| Turn the tree by hand | Drag up or down on the background |
+| Turn the tree by hand | Drag up or down on the background. When you let go, the nearest card settles at the front. |
 | Zoom | Scroll the mouse wheel |
+
+The card at the front of the first ring is the selected item. It is dark blue with a white outline, and the preview pane describes it. When you arrive in a folder, the first card is at the front.
 
 The first ring shows what the list shows: the filter, the hidden-items setting and the sort order all apply to it. The inner rings are not filtered.
 

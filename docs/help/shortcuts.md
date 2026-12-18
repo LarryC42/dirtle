@@ -60,6 +60,7 @@ Every command in Dirtle has a key. Hover any title bar button to see its shortcu
 |---|---|
 | **F4** | Next view: list, large icons, treemap, blocks, cone tree |
 | **F6** | Space by type, on or off |
+| **Up**, **Down** in the cone tree | Turn the tree one card; **Enter** opens the card at the front |
 | **Esc** in Space by type | Close the list of files |
 | **Ctrl+A** in the Space by type list | Choose every file of that type |
 | **Ctrl+Delete** in the Space by type list | Delete the chosen files |

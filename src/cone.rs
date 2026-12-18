@@ -114,12 +114,31 @@ pub struct State {
     picked: Option<(usize, Option<usize>)>,
     /// How many cards the main rim had, to notice the filter changing it.
     rim: usize,
+    /// The tab's focused item the tree last turned to face.
+    front: Option<PathBuf>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0 }
+        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0, front: None }
     }
+}
+
+/// Which of `n` rim cards is nearest the front when the cone has turned by `spin`.
+pub fn front_card(spin: f32, n: usize) -> usize {
+    let n = n.max(1);
+    ((-spin / (TAU / n as f32)).round() as i64).rem_euclid(n as i64) as usize
+}
+
+/// The rim card that Up (`step` -1) or Down (+1) moves to from `at`, going round the rim.
+pub fn step_card(at: Option<usize>, step: isize, n: usize) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    Some(match at {
+        Some(i) => (i as isize + step).rem_euclid(n as isize) as usize,
+        None => 0,
+    })
 }
 
 /// The nearest angle to `from` that points the same way as `to`, so a turn takes the short way.
@@ -216,12 +235,14 @@ fn shade(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
 /// Draws the tree and turns clicks into actions.
 /// `shown` is what the folder's list shows, in its order: the filter, hidden items and sorting
 /// all apply to the main rim. `icon` gives the picture for a path, once it has been fetched.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     cone: &Cone,
     sizes: &HashMap<PathBuf, u64>,
     st: &mut State,
     shown: &[&Path],
+    front: Option<&Path>,
     icon: &mut dyn FnMut(&Path, bool) -> Option<egui::TextureId>,
     out: &mut Vec<Action>,
 ) {
@@ -260,8 +281,19 @@ pub fn show(
         st.picked = None;
         st.spin = 0.0;
         st.sub.clear();
+        st.front = None;
     }
     let n = kids.len().max(1);
+    // The tab's focused item is the selection: the tree turns to bring it to the front.
+    if st.front.as_deref() != front {
+        st.front = front.map(Path::to_path_buf);
+        if let Some(i) = front.and_then(|f| kids.iter().position(|k| k.path == f)) {
+            st.picked = Some((i, None));
+            if !st.turning {
+                st.spin = nearest_turn(st.spin, -(i as f32) * TAU / n as f32);
+            }
+        }
+    }
     // Inner cones are as wide as their neighbours on the rim allow.
     let r2 = (R1 * (TAU / 2.0 / n as f32).sin() * 1.5).clamp(0.22, 0.6);
     let room = Rect::from_min_max(rect.min, floor.right_top());
@@ -408,6 +440,13 @@ pub fn show(
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         if !resp.dragged() {
             st.turning = false;
+            // Let go: the card nearest the front settles there and becomes the selection.
+            if !kids.is_empty() {
+                let i = front_card(st.spin, kids.len());
+                st.spin = nearest_turn(st.spin, -(i as f32) * TAU / n as f32);
+                st.picked = Some((i, None));
+                out.push(Action::Select { paths: vec![kids[i].path.clone()], toggle: false });
+            }
         }
     }
     if let Some((_, node, place)) = hovered {
@@ -447,6 +486,17 @@ mod tests {
         assert!((nearest_turn(0.0, TAU - 0.1) + 0.1).abs() < 1e-4);
         assert!((nearest_turn(TAU * 3.0, 0.2) - (TAU * 3.0 + 0.2)).abs() < 1e-3);
         assert!((nearest_turn(1.0, 1.0) - 1.0).abs() < 1e-5);
+
+        // Eight cards: each is an eighth of a turn from the next.
+        assert_eq!(front_card(0.0, 8), 0);
+        assert_eq!(front_card(-TAU / 8.0 * 3.1, 8), 3);
+        assert_eq!(front_card(TAU / 8.0, 8), 7);
+        assert_eq!(front_card(-TAU * 2.0, 8), 0);
+        // Up and Down go round the rim, and start at the front card.
+        assert_eq!(step_card(Some(7), 1, 8), Some(0));
+        assert_eq!(step_card(Some(0), -1, 8), Some(7));
+        assert_eq!(step_card(None, 1, 8), Some(0));
+        assert_eq!(step_card(None, 1, 0), None);
     }
 
     #[test]
