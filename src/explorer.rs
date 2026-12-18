@@ -111,8 +111,9 @@ pub enum Action {
     SetSort { key: SortKey, ascending: bool },
     SetFilter(String),
     SetVisibility(Visibility),
-    /// `true` = treemap view, `false` = list view.
-    SetView(bool),
+    SetView(ViewMode),
+    /// Next view in the order list -> icons -> treemap -> list (F4).
+    CycleView,
     /// Measure the subfolders of the current folder.
     Analyze,
     DrillDown(PathBuf),
@@ -606,13 +607,46 @@ pub fn squarify(vals: &[f64], bounds: Rect2) -> Vec<Rect2> {
     out
 }
 
+/// How the folder's contents are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    List,
+    Icons,
+    Treemap,
+}
+
+impl ViewMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "list" => Some(Self::List),
+            "icons" => Some(Self::Icons),
+            "treemap" => Some(Self::Treemap),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Icons => "icons",
+            Self::Treemap => "treemap",
+        }
+    }
+    pub fn next(&self) -> Self {
+        match self {
+            Self::List => Self::Icons,
+            Self::Icons => Self::Treemap,
+            Self::Treemap => Self::List,
+        }
+    }
+}
+
 pub struct Explorer {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub clipboard: Option<(bool, Vec<PathBuf>)>,
     pub sizes: Sizes,
     pub vis: Visibility,
-    pub treemap: bool,
+    pub view: ViewMode,
     /// Drill-down root for the treemap; `None` shows the active tab's folder.
     pub tm_root: Option<PathBuf>,
     pub tm_entries: Vec<Entry>,
@@ -635,7 +669,7 @@ impl Explorer {
             clipboard: None,
             sizes: Arc::new(Mutex::new(HashMap::new())),
             vis: Visibility::default(),
-            treemap: false,
+            view: ViewMode::List,
             tm_root: None,
             tm_entries: Vec::new(),
             tm_rx: None,
@@ -980,13 +1014,8 @@ impl Explorer {
                 self.vis = vis;
                 self.rebuild_all();
             }
-            Action::SetView(treemap) => {
-                self.treemap = treemap;
-                if treemap {
-                    let children = self.child_dirs();
-                    self.measure(children);
-                }
-            }
+            Action::SetView(mode) => self.set_view(mode),
+            Action::CycleView => self.set_view(self.view.next()),
             Action::Analyze => {
                 if self.active_tab().cur().is_none() {
                     return Err("open a folder first".into());
@@ -1057,6 +1086,14 @@ impl Explorer {
             }
         }
         Ok(())
+    }
+
+    fn set_view(&mut self, mode: ViewMode) {
+        self.view = mode;
+        if mode == ViewMode::Treemap {
+            let children = self.child_dirs();
+            self.measure(children);
+        }
     }
 
     /// After a filter change the first real entry (not "..") is selected, if there is one.
@@ -1183,7 +1220,7 @@ impl Explorer {
             "selected": selected,
             "focus": t.focus,
             "show_hidden": self.vis.hidden,
-            "view": if self.treemap { "treemap" } else { "list" },
+            "view": self.view.as_str(),
             "treemap_root": self.tm_root.as_ref().map(|p| p.display().to_string()),
             "clipboard": clipboard,
             "analyzing": self.analyzing(),

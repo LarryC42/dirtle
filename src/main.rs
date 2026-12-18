@@ -22,6 +22,8 @@ mod navs;
 mod rules;
 mod mcp;
 mod scan;
+mod shell;
+mod thumbs;
 mod ui;
 
 use explorer::Explorer;

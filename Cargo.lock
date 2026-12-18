@@ -1171,6 +1171,7 @@ dependencies = [
  "image",
  "serde_json",
  "trash",
+ "windows",
  "windows-sys 0.101.0",
 ]
 

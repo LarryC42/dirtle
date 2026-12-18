@@ -1,6 +1,7 @@
 //! egui front end. It only draws `Explorer` state and turns user input into `Action`s.
 
-use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, Visibility};
+use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, ViewMode, Visibility};
+use crate::thumbs::Thumbs;
 use crate::navs::{Nav, NavIcon, NavStore};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -37,6 +38,9 @@ pub struct Gui {
     /// True when the nav filter has focus (Tab switches between the two filters).
     nav_focused: bool,
     nav_scroll: bool,
+    thumbs: Thumbs,
+    /// Columns in the large-icon grid as last drawn (Up/Down step by this much there).
+    icon_cols: usize,
 }
 
 /// Opens the window. `ex` may also be driven by the MCP server on another thread.
@@ -66,6 +70,8 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 nav_focus: Some(0),
                 nav_focused: false,
                 nav_scroll: false,
+                thumbs: Thumbs::new(cc.egui_ctx.clone()),
+                icon_cols: 1,
             }))
         }),
     )
@@ -140,6 +146,7 @@ enum Icon {
     Treemap,
     Preview,
     Sidebar,
+    Grid,
 }
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
@@ -252,6 +259,11 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
                 st,
             ));
         }
+        Icon::Grid => {
+            for (x, y) in [(0.12, 0.12), (0.56, 0.12), (0.12, 0.56), (0.56, 0.56)] {
+                rect((x, y), (x + 0.32, y + 0.32));
+            }
+        }
         Icon::Sidebar => {
             rect((0.12, 0.18), (0.88, 0.82));
             line((0.38, 0.18), (0.38, 0.82));
@@ -291,11 +303,13 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bo
 
 /// Target index for a list movement key (arrows, Home/End, PageUp/PageDown), or None.
 /// Shift is accepted too, so callers can extend a selection with the same keys.
-fn list_move(ctx: &egui::Context, base: isize, len: usize) -> Option<usize> {
+fn list_move(ctx: &egui::Context, base: isize, len: usize, cols: usize) -> Option<usize> {
     if len == 0 {
         return None;
     }
     let last = len as isize - 1;
+    // In a grid, Up/Down step a whole row and Left/Right step one tile.
+    let cols = cols.max(1) as isize;
     ctx.input_mut(|i| {
         let mut key = |k: Key| i.consume_key(Modifiers::NONE, k) || i.consume_key(Modifiers::SHIFT, k);
         let target = if key(Key::Home) {
@@ -303,8 +317,12 @@ fn list_move(ctx: &egui::Context, base: isize, len: usize) -> Option<usize> {
         } else if key(Key::End) {
             last
         } else if key(Key::ArrowDown) {
-            (base + 1).min(last)
+            (base + cols).min(last)
         } else if key(Key::ArrowUp) {
+            (base - cols).max(0)
+        } else if cols > 1 && key(Key::ArrowRight) {
+            (base + 1).min(last)
+        } else if cols > 1 && key(Key::ArrowLeft) {
             (base - 1).max(0)
         } else if key(Key::PageDown) {
             (base + PAGE_ROWS).min(last)
@@ -463,8 +481,8 @@ fn draw_big_icon(p: &egui::Painter, r: egui::Rect, e: &explorer::Entry) {
     );
 }
 
-/// The preview pane: a thumbnail for images, a type icon otherwise, then the details.
-fn draw_preview(ui: &mut egui::Ui, ex: &Explorer) {
+/// The preview pane: a thumbnail for images, the file's own icon otherwise, then the details.
+fn draw_preview(ui: &mut egui::Ui, ex: &Explorer, thumbs: &mut Thumbs) {
     let t = ex.active_tab();
     let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei]) else {
         ui.label("Nothing selected.");
@@ -473,17 +491,33 @@ fn draw_preview(ui: &mut egui::Ui, ex: &Explorer) {
     let width = ui.available_width();
     let area_h = (width * 0.9).clamp(160.0, 360.0);
     let is_image = !e.is_dir && IMAGE_EXTS.contains(&e.ext.as_str());
-    if is_image {
-        // Loaded and decoded by egui_extras; the loader caches it between frames.
-        let uri = format!("file://{}", e.path.display().to_string().replace('\\', "/"));
-        ui.vertical_centered(|ui| {
-            ui.add(egui::Image::new(uri).max_size(egui::vec2(width, area_h)).maintain_aspect_ratio(true));
-        });
+    let picture = if is_image { thumbs.image(&e.path).cloned() } else { None };
+    let loading = is_image && picture.is_none() && thumbs.is_loading(&e.path);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(width, area_h), egui::Sense::hover());
+    let painter = ui.painter_at(area);
+    if let Some(tex) = picture {
+        let s = tex.resolution_vec2();
+        let f = (width / s.x).min(area_h / s.y);
+        painter.image(tex.id(), egui::Rect::from_center_size(area.center(), s * f), full_uv(), egui::Color32::WHITE);
     } else {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, area_h * 0.6), egui::Sense::hover());
-        let side = rect.height().min(rect.width() * 0.8);
-        let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(side * 0.8, side));
-        draw_big_icon(&ui.painter_at(rect), icon, e);
+        // Other files, and images still decoding, show the file's own shell icon.
+        let side = width.min(area_h) * 0.7;
+        let r = egui::Rect::from_center_size(area.center(), egui::vec2(side, side));
+        match thumbs.icon(&e.path, e.is_dir).cloned() {
+            Some(tex) => {
+                painter.image(tex.id(), r, full_uv(), egui::Color32::WHITE);
+            }
+            None => draw_big_icon(&painter, r, e),
+        }
+        if loading {
+            painter.text(
+                area.center_bottom() - egui::vec2(0.0, 12.0),
+                egui::Align2::CENTER_CENTER,
+                "Loading preview…",
+                egui::FontId::proportional(13.0),
+                egui::Color32::GRAY,
+            );
+        }
     }
 
     ui.add_space(8.0);
@@ -504,6 +538,101 @@ fn draw_preview(ui: &mut egui::Ui, ex: &Explorer) {
     ui.label(format!("Modified: {}", fmt_time(e.modified)));
     ui.add_space(4.0);
     ui.add(egui::Label::new(RichText::new(e.path.display().to_string()).weak().small()).wrap().selectable(false));
+}
+
+/// UV rectangle covering a whole texture.
+fn full_uv() -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
+}
+
+const TILE_W: f32 = 120.0;
+const TILE_H: f32 = 124.0;
+const TILE_THUMB: f32 = 96.0;
+
+/// Large icons: a grid of tiles. Images show their thumbnail, everything else its shell icon.
+/// Returns the number of columns drawn, for Up/Down movement.
+fn icons_view(
+    ui: &mut egui::Ui,
+    t: &explorer::Tab,
+    thumbs: &mut Thumbs,
+    out: &mut Vec<Action>,
+    scroll: bool,
+    mods: egui::Modifiers,
+) -> usize {
+    let cols = ((ui.available_width() + 4.0) / (TILE_W + 4.0)).floor().max(1.0) as usize;
+    let n = t.view.len();
+    let rows = n.div_ceil(cols);
+    let focus = t.focus;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, TILE_H, rows, |ui, range| {
+        for r in range {
+            ui.horizontal(|ui| {
+                for c in 0..cols {
+                    let vi = r * cols + c;
+                    if vi >= n {
+                        break;
+                    }
+                    let e = &t.entries[t.view[vi]];
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(TILE_W, TILE_H), egui::Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let selected = t.selected.contains(&e.path);
+                        let (sel_bg, hover_bg, text) = {
+                            let v = ui.visuals();
+                            (v.selection.bg_fill, v.widgets.hovered.weak_bg_fill, v.text_color())
+                        };
+                        let p = ui.painter();
+                        if selected {
+                            p.rect_filled(rect, 6.0, sel_bg);
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 6.0, hover_bg);
+                        }
+                        let thumb = egui::Rect::from_min_size(
+                            egui::pos2(rect.center().x - TILE_THUMB / 2.0, rect.top() + 4.0),
+                            egui::vec2(TILE_THUMB, TILE_THUMB),
+                        );
+                        let is_image = !e.is_dir && IMAGE_EXTS.contains(&e.ext.as_str());
+                        let picture = if is_image { thumbs.image(&e.path).cloned() } else { None };
+                        match picture {
+                            Some(tex) => {
+                                let s = tex.resolution_vec2();
+                                let f = TILE_THUMB / s.x.max(s.y);
+                                let r = egui::Rect::from_center_size(thumb.center(), s * f);
+                                p.image(tex.id(), r, full_uv(), egui::Color32::WHITE);
+                            }
+                            None => match thumbs.icon(&e.path, e.is_dir).cloned() {
+                                Some(tex) => {
+                                    let side = TILE_THUMB * 0.75;
+                                    let r = egui::Rect::from_center_size(thumb.center(), egui::vec2(side, side));
+                                    p.image(tex.id(), r, full_uv(), egui::Color32::WHITE);
+                                }
+                                None => draw_big_icon(p, thumb.shrink(10.0), e),
+                            },
+                        }
+                        let label = if e.name.chars().count() > 16 {
+                            format!("{}…", e.name.chars().take(15).collect::<String>())
+                        } else {
+                            e.name.clone()
+                        };
+                        p.text(
+                            egui::pos2(rect.center().x, rect.bottom() - 10.0),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(12.0),
+                            text,
+                        );
+                    }
+                    if scroll && focus == Some(vi) {
+                        resp.scroll_to_me(None);
+                    }
+                    if resp.double_clicked() {
+                        out.push(Action::Open(e.path.clone()));
+                    } else if resp.clicked() {
+                        out.push(Action::SelectRow { index: vi, ctrl: mods.ctrl, shift: mods.shift });
+                    }
+                }
+            });
+        }
+    });
+    cols
 }
 
 /// Draws the treemap for the active view. Clicks become actions.
@@ -629,6 +758,7 @@ fn keys(
     filter_edit: &mut String,
     scroll: &mut bool,
     dir_keys: bool,
+    cols: usize,
 ) -> Vec<Action> {
     let mut out = Vec::new();
     let dialog_open = !matches!(prompt, Prompt::None);
@@ -663,7 +793,7 @@ fn keys(
         out.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
     }
     if f4 {
-        out.push(Action::SetView(!ex.treemap));
+        out.push(Action::CycleView);
     }
     if dialog_open {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -711,7 +841,7 @@ fn keys(
 
     // A row is always focused when the list has rows, so movement has a base.
     let base = t.focus.map(|f| f as isize).unwrap_or(0);
-    if let Some(index) = list_move(ctx, base, t.view.len()) {
+    if let Some(index) = list_move(ctx, base, t.view.len(), cols) {
         out.push(Action::SelectRow { index, ctrl: false, shift: mods.shift });
         *scroll = true;
     }
@@ -758,7 +888,7 @@ impl Gui {
             self.nav_focus = Some(0);
         }
         let base = self.nav_focus.unwrap_or(0) as isize;
-        if let Some(vi) = list_move(ctx, base, visible.len()) {
+        if let Some(vi) = list_move(ctx, base, visible.len(), 1) {
             self.nav_focus = Some(vi);
             self.nav_scroll = true;
         }
@@ -907,8 +1037,16 @@ impl eframe::App for Gui {
         let all = self.navs.all();
         let visible = visible_navs(&all, &self.nav_filter);
         let mut scroll = std::mem::take(&mut self.scroll_to_focus);
-        let mut actions: Vec<Action> =
-            keys(&ctx, &guard, &mut self.prompt, &mut self.filter_edit, &mut scroll, !self.nav_focused);
+        let grid_cols = if guard.view == ViewMode::Icons { self.icon_cols } else { 1 };
+        let mut actions: Vec<Action> = keys(
+            &ctx,
+            &guard,
+            &mut self.prompt,
+            &mut self.filter_edit,
+            &mut scroll,
+            !self.nav_focused,
+            grid_cols,
+        );
         self.scroll_to_focus = scroll;
         let mut menu: Vec<Action> = Vec::new();
         if self.nav_focused && self.navs_open && matches!(self.prompt, Prompt::None) {
@@ -1003,11 +1141,15 @@ impl eframe::App for Gui {
                     menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                if icon_button(ui, Icon::List, "List view", "F4", true, !ex.treemap).clicked() && ex.treemap {
-                    menu.push(Action::SetView(false));
-                }
-                if icon_button(ui, Icon::Treemap, "Treemap view", "F4", true, ex.treemap).clicked() && !ex.treemap {
-                    menu.push(Action::SetView(true));
+                // F4 cycles list -> large icons -> treemap; each button also switches directly.
+                for (icon, tip, mode) in [
+                    (Icon::List, "List view", ViewMode::List),
+                    (Icon::Grid, "Large icons view", ViewMode::Icons),
+                    (Icon::Treemap, "Treemap view", ViewMode::Treemap),
+                ] {
+                    if icon_button(ui, icon, tip, "F4 cycles views", true, ex.view == mode).clicked() {
+                        menu.push(Action::SetView(mode));
+                    }
                 }
                 ui.separator();
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
@@ -1076,7 +1218,7 @@ impl eframe::App for Gui {
                 .default_size(300.0)
                 .min_size(200.0)
                 .show(ui, |ui| {
-                    draw_preview(ui, ex);
+                    draw_preview(ui, ex, &mut self.thumbs);
                 });
         }
 
@@ -1098,7 +1240,7 @@ impl eframe::App for Gui {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
                 return;
             }
-            if ex.treemap {
+            if ex.view == ViewMode::Treemap {
                 ui.horizontal(|ui| {
                     match &ex.tm_root {
                         None => {
@@ -1118,6 +1260,11 @@ impl eframe::App for Gui {
                     ui.label("(double-click a folder to drill in)");
                 });
                 draw_treemap(ui, ex, &mut menu);
+                return;
+            }
+            if ex.view == ViewMode::Icons {
+                let scroll = std::mem::take(&mut self.scroll_to_focus);
+                self.icon_cols = icons_view(ui, t, &mut self.thumbs, &mut menu, scroll, ui.input(|i| i.modifiers));
                 return;
             }
 

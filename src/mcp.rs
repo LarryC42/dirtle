@@ -257,11 +257,11 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
             let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
             act(ex, Action::SetVisibility(explorer::Visibility { hidden: flag("hidden") }))
         }
-        "set_view" => match str_arg(a, "mode")?.as_str() {
-            "treemap" => act(ex, Action::SetView(true)),
-            "list" => act(ex, Action::SetView(false)),
-            other => Err(format!("mode must be 'list' or 'treemap', got '{other}'")),
-        },
+        "set_view" => {
+            let text = str_arg(a, "mode")?;
+            let mode = explorer::ViewMode::parse(&text).ok_or_else(|| format!("mode must be list, icons or treemap, got '{text}'"))?;
+            act(ex, Action::SetView(mode))
+        }
 
         // ---- file operations
         "open" => act(ex, Action::Open(PathBuf::from(str_arg(a, "path")?))),
@@ -345,7 +345,7 @@ fn tool_defs() -> Vec<Value> {
         tool("set_sort", "Sort the list by name, modified, type or size.",
             json!({"key": s("name | modified | type | size"), "ascending": b("default true")}), &["key"]),
         tool("set_filter", "Filter visible items by substring (empty clears).", json!({"text": s("filter text")}), &["text"]),
-        tool("set_view", "Switch between the list and the treemap.", json!({"mode": s("list | treemap")}), &["mode"]),
+        tool("set_view", "Switch the view: list, icons (large icons) or treemap.", json!({"mode": s("list | icons | treemap")}), &["mode"]),
         tool("set_visibility", "Show hidden items: those with the hidden attribute or a name starting with '.' (such as .git).",
             json!({"hidden": {"type": "boolean", "description": "true shows hidden files and folders"}}), &[]),
 
