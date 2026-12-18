@@ -1,5 +1,6 @@
 # Build output
 /target
+/filemanager.exe
 **/*.rs.bk
 *.pdb
 
