@@ -210,7 +210,16 @@ fn shade(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
 }
 
 /// Draws the tree and turns clicks into actions.
-pub fn show(ui: &mut egui::Ui, tree: Option<&Node>, loading: bool, sizes: &HashMap<PathBuf, u64>, st: &mut State, out: &mut Vec<Action>) {
+/// `icon` gives the picture for a path, once it has been fetched.
+pub fn show(
+    ui: &mut egui::Ui,
+    tree: Option<&Node>,
+    loading: bool,
+    sizes: &HashMap<PathBuf, u64>,
+    st: &mut State,
+    icon: &mut dyn FnMut(&Path, bool) -> Option<egui::TextureId>,
+    out: &mut Vec<Action>,
+) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     // A blue room with a pale floor.
@@ -274,9 +283,9 @@ pub fn show(ui: &mut egui::Ui, tree: Option<&Node>, loading: bool, sizes: &HashM
     let floor_y = |away: f32| floor.top() + floor.height() * (0.5 - away / (2.6 * reach)).clamp(0.04, 0.96);
     let card_size = |level: u8, s: f32| {
         let (w, h, font) = match level {
-            0 => (150.0, 28.0, 14.0),
-            1 => (124.0, 21.0, 11.5),
-            _ => (104.0, 17.0, 10.0),
+            0 => (164.0, 28.0, 14.0),
+            1 => (136.0, 22.0, 11.5),
+            _ => (114.0, 18.0, 10.0),
         };
         let k = s * (unit / 150.0).clamp(0.7, 1.5);
         (egui::vec2(w, h) * k, font * k, k)
@@ -338,10 +347,21 @@ pub fn show(ui: &mut egui::Ui, tree: Option<&Node>, loading: bool, sizes: &HashM
                     let bar = Rect::from_min_max(egui::pos2(left, card.bottom() - 3.6 * k), egui::pos2(left + (card.right() - 3.0 * k - left) * part, card.bottom() - 1.6 * k));
                     painter.rect_filled(bar, 1.0, blend(kind, body, 0.15));
                 }
+                // The item's own icon, as the list shows it.
+                let side = (card.height() - 5.0 * k).min(22.0 * k);
+                let mut text_left = 8.0 * k;
+                if side >= 9.0 {
+                    let slot = Rect::from_center_size(egui::pos2(card.left() + 7.0 * k + side / 2.0, card.center().y - 0.8 * k), egui::vec2(side, side));
+                    if let Some(tex) = icon(&node.path, node.is_dir) {
+                        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                        painter.image(tex, slot, uv, blend(Color32::WHITE, SKY_LOW, haze * 0.8));
+                    }
+                    text_left = 10.0 * k + side;
+                }
                 if font >= 6.5 {
-                    let room = ((card.width() - 12.0 * k) / (font * 0.55)) as usize;
+                    let room = ((card.width() - text_left - 4.0 * k) / (font * 0.55)) as usize;
                     let name: String = if node.name.chars().count() > room { node.name.chars().take(room.saturating_sub(1)).chain(['…']).collect() } else { node.name.clone() };
-                    painter.text(card.left_center() + egui::vec2(8.0 * k, -1.2 * k), Align2::LEFT_CENTER, name, egui::FontId::proportional(font), ink);
+                    painter.text(card.left_center() + egui::vec2(text_left, -1.2 * k), Align2::LEFT_CENTER, name, egui::FontId::proportional(font), ink);
                 }
                 if *level > 0 {
                     cards.push((card, node, *place));

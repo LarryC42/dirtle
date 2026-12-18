@@ -97,6 +97,7 @@ The round-arrow button beside the heading scans the folder again.
 A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder is on the left. Its contents stand around a ring to its right. Each folder in that ring has a ring of its own contents further right.
 
 - Near cards are large and bright. Far cards are smaller and fade into the room.
+- Each card carries the item's own icon, the same one the list shows. Very small cards leave it out; zoom in to see it.
 - Folder cards are cream. File cards are white, with a coloured stripe for their kind.
 - The bar along the foot of a card compares its size with the biggest item in its ring.
 - Shadows on the floor show where each card stands in depth.

@@ -2121,7 +2121,9 @@ impl eframe::App for Gui {
                     ui.add(egui::Label::new(RichText::new("Click a card to bring it to the front. Drag up or down to turn the tree. Scroll to zoom.").weak()).truncate());
                 });
                 let sizes = ex.sizes.lock().unwrap();
-                crate::cone::show(ui, ex.cone.tree.as_ref(), ex.cone.loading, &sizes, &mut self.cone, &mut menu);
+                let thumbs = &mut self.thumbs;
+                let mut icon = |path: &Path, is_dir: bool| thumbs.icon(path, is_dir).map(|t| t.id());
+                crate::cone::show(ui, ex.cone.tree.as_ref(), ex.cone.loading, &sizes, &mut self.cone, &mut icon, &mut menu);
                 return;
             }
             if ex.view == ViewMode::Types {
