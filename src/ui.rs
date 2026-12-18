@@ -85,6 +85,15 @@ fn nav_filter_id() -> egui::Id {
     egui::Id::unique("nav-filter-box")
 }
 
+/// Puts the caret at the end of a text box. Focusing a box otherwise selects all of its text,
+/// so the next keystroke would replace the whole filter.
+fn caret_to_end(ctx: &egui::Context, id: egui::Id, len: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(len))));
+        state.store(ctx, id);
+    }
+}
+
 fn fmt_time(t: Option<SystemTime>) -> String {
     t.map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
@@ -856,13 +865,14 @@ fn keys(
             *prompt = Prompt::Rename(e.path.clone(), e.name.clone());
         }
 
+    // Ctrl+Delete deletes the selection; plain Delete edits the filter text.
+    if dir_keys && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Delete)) {
+        out.push(Action::Delete(ex.targets()));
+    }
     // Editing keys belong to the filter box while it has text.
     if filter_empty {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
             out.push(Action::Up);
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
-            out.push(Action::Delete(ex.targets()));
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
             out.push(Action::SelectAll);
@@ -881,7 +891,7 @@ fn keys(
 }
 
 impl Gui {
-    /// Keys for the quick-navs list (when its filter has focus): movement, Enter to go, Delete to remove.
+    /// Keys for the quick-navs list (when its filter has focus): movement, Enter to go, Ctrl+Delete to remove.
     fn nav_keys(&mut self, ctx: &egui::Context, all: &[Nav], visible: &[usize], menu: &mut Vec<Action>) {
         if !self.nav_filter.is_empty() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.nav_filter.clear();
@@ -899,7 +909,7 @@ impl Gui {
                 // Enter hands the keyboard back to the folder list.
                 self.nav_focused = false;
             }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Delete))
             && let Some(ai) = focused {
                 self.remove_nav(ai);
             }
@@ -938,6 +948,9 @@ impl Gui {
                 .desired_width(f32::INFINITY)
                 .hint_text("Filter navs"),
         );
+        if edit.gained_focus() {
+            caret_to_end(ui.ctx(), nav_filter_id(), self.nav_filter.chars().count());
+        }
         if edit.changed() {
             // A new filter starts on the first nav, as the folder list does.
             self.nav_focus = Some(0);
@@ -1133,7 +1146,7 @@ impl eframe::App for Gui {
                             self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
                         }
                 }
-                if icon_button(ui, Icon::Trash, "Delete (moves to Recycle Bin)", "Delete", true, false).clicked() {
+                if icon_button(ui, Icon::Trash, "Delete (moves to Recycle Bin)", "Ctrl+Delete", true, false).clicked() {
                     menu.push(Action::Delete(ex.targets()));
                 }
                 ui.separator();
@@ -1231,6 +1244,9 @@ impl eframe::App for Gui {
                     .desired_width(f32::INFINITY)
                     .hint_text("Filter files and folders"),
             );
+            if filter.gained_focus() {
+                caret_to_end(ui.ctx(), filter_id(), self.filter_edit.chars().count());
+            }
             if filter.changed() {
                 menu.push(Action::SetFilter(self.filter_edit.clone()));
             }
