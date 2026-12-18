@@ -3,6 +3,18 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
+thread_local! {
+    /// The shell's icon calls need COM on the calling thread; each thread sets it up once.
+    static COM: () = {
+        // SAFETY: plain COM initialisation for this thread; an already-initialised thread reports
+        // S_FALSE or RPC_E_CHANGED_MODE, which are both fine to ignore.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+    };
+}
+
 /// RGBA pixels (width, height, bytes) of the shell icon for `path`, or None if unavailable.
 #[cfg(windows)]
 pub fn icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
@@ -14,18 +26,30 @@ pub fn icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
     use windows::core::PCWSTR;
 
+    COM.with(|_| ());
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: every call below is a documented Win32 call with arguments that stay valid for the call.
     unsafe {
         let mut info = SHFILEINFOW::default();
-        let ok = SHGetFileInfoW(
-            PCWSTR(wide.as_ptr()),
-            Default::default(),
-            Some(&mut info),
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_SYSICONINDEX,
-        );
-        if ok == 0 {
+        // The shell occasionally fails a lookup on its first try; a short retry settles it.
+        let mut found = false;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let ok = SHGetFileInfoW(
+                PCWSTR(wide.as_ptr()),
+                Default::default(),
+                Some(&mut info),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX,
+            );
+            if ok != 0 {
+                found = true;
+                break;
+            }
+        }
+        if !found {
             return None;
         }
         // The jumbo (256 px) image list shares indices with the small lists.
@@ -107,5 +131,16 @@ mod tests {
         assert!(w >= 32 && h >= 32, "size {w}x{h}");
         assert_eq!(rgba.len(), w * h * 4);
         assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0), "icon is fully transparent");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod doc_tests {
+    #[test]
+    fn document_and_folder_have_icons() {
+        for p in [r"C:\Windows\win.ini", r"C:\Windows"] {
+            let (w, h, rgba) = super::icon_rgba(std::path::Path::new(p)).unwrap_or_else(|| panic!("no icon for {p}"));
+            assert!(w >= 16 && h >= 16 && rgba.len() == w * h * 4, "{p}: {w}x{h}");
+        }
     }
 }

@@ -2,6 +2,8 @@
 
 use crate::explorer::{self, fmt_size, squarify, Action, Explorer, Rect2, SortKey, ViewMode, Visibility};
 use crate::thumbs::Thumbs;
+use kit_shell::radial::{self, Outcome};
+use kit_shell::titlebar::{command_for, WindowAction};
 use crate::navs::{Nav, NavIcon, NavStore};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -26,6 +28,8 @@ pub struct Gui {
     filter_edit: String,
     /// Set by keyboard moves so the table scrolls the focused row into view.
     scroll_to_focus: bool,
+    /// Where the right-click dial is open (screen position), if it is.
+    radial: Option<egui::Pos2>,
     /// Folder and focused row as last drawn; a change scrolls the focused row into view.
     last_focus: Option<(Option<PathBuf>, Option<usize>)>,
     toast: Option<(String, bool, Instant)>,
@@ -50,7 +54,8 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 700.0])
-            .with_title("File Manager"),
+            .with_title("File Manager")
+            .with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(
@@ -65,6 +70,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 filter_edit: String::new(),
                 scroll_to_focus: false,
                 last_focus: None,
+                radial: None,
                 toast: None,
                 preview: true,
                 navs: NavStore::load(),
@@ -159,6 +165,10 @@ enum Icon {
     Preview,
     Sidebar,
     Grid,
+    Minimise,
+    Maximise,
+    Restore,
+    Launch,
 }
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
@@ -270,6 +280,22 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
                 [(0.2, 0.72), (0.42, 0.45), (0.56, 0.6), (0.66, 0.5), (0.8, 0.72)].map(|(x, y)| pt(x, y)).to_vec(),
                 st,
             ));
+        }
+        Icon::Minimise => {
+            line((0.2, 0.5), (0.8, 0.5));
+        }
+        Icon::Maximise => {
+            rect((0.2, 0.2), (0.8, 0.8));
+        }
+        Icon::Restore => {
+            rect((0.3, 0.2), (0.8, 0.7));
+            rect((0.2, 0.3), (0.7, 0.8));
+        }
+        Icon::Launch => {
+            rect((0.14, 0.3), (0.7, 0.86));
+            line((0.4, 0.6), (0.88, 0.12));
+            line((0.5, 0.12), (0.88, 0.12));
+            line((0.88, 0.12), (0.88, 0.5));
         }
         Icon::Grid => {
             for (x, y) in [(0.12, 0.12), (0.56, 0.12), (0.12, 0.56), (0.56, 0.56)] {
@@ -638,6 +664,54 @@ fn draw_drives(ui: &mut egui::Ui, t: &explorer::Tab, out: &mut Vec<Action>, mods
     });
 }
 
+/// Width of the quick-navs column; the two filter boxes share it.
+const NAV_WIDTH: f32 = 200.0;
+
+/// What a right-click dial pick does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DialCmd {
+    Open,
+    OpenExternal,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Delete,
+    New,
+}
+
+/// A list row's icon: the thumbnail for an image, otherwise the file's shell icon. Both load
+/// in the background, so a row shows its shell icon until its thumbnail is ready.
+fn row_icon(ui: &mut egui::Ui, e: &explorer::Entry, thumbs: &mut Thumbs) {
+    const SIDE: f32 = 18.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(SIDE, SIDE), egui::Sense::hover());
+    if e.is_parent {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "⬆",
+            egui::FontId::proportional(14.0),
+            ui.visuals().text_color(),
+        );
+        return;
+    }
+    let is_image = !e.is_dir && IMAGE_EXTS.contains(&e.ext.as_str());
+    let picture = if is_image { thumbs.image(&e.path).cloned() } else { None };
+    match picture.or_else(|| thumbs.icon(&e.path, e.is_dir).cloned()) {
+        Some(tex) => {
+            let s = tex.resolution_vec2();
+            let f = SIDE / s.x.max(s.y);
+            ui.painter().image(
+                tex.id(),
+                egui::Rect::from_center_size(rect.center(), s * f),
+                full_uv(),
+                egui::Color32::WHITE,
+            );
+        }
+        None => draw_big_icon(ui.painter(), rect, e),
+    }
+}
+
 const TILE_W: f32 = 120.0;
 const TILE_H: f32 = 124.0;
 const TILE_THUMB: f32 = 96.0;
@@ -724,6 +798,9 @@ fn icons_view(
                             egui::FontId::proportional(12.0),
                             text,
                         );
+                    }
+                    if resp.secondary_clicked() && !t.selected.contains(&e.path) {
+                        out.push(Action::SelectRow { index: vi, ctrl: false, shift: false });
                     }
                     if resp.double_clicked() {
                         out.push(Action::Open(e.path.clone()));
@@ -1035,19 +1112,6 @@ impl Gui {
                     }
                 }
         });
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut self.nav_filter)
-                .id(nav_filter_id())
-                .desired_width(f32::INFINITY)
-                .hint_text("Filter navs"),
-        );
-        if edit.gained_focus() {
-            caret_to_end(ui.ctx(), nav_filter_id(), self.nav_filter.chars().count());
-        }
-        if edit.changed() {
-            // A new filter starts on the first nav, as the folder list does.
-            self.nav_focus = Some(0);
-        }
         let visible = visible_navs(all, &self.nav_filter);
         let focus = self.nav_focus.filter(|&f| f < visible.len()).or(if visible.is_empty() { None } else { Some(0) });
         self.nav_focus = focus;
@@ -1161,37 +1225,18 @@ impl eframe::App for Gui {
         let ex: &Explorer = &guard;
         let busy = ex.is_busy();
 
-        // --- Tab strip
-        egui::Panel::top("tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (i, t) in ex.tabs.iter().enumerate() {
-                    let mut label = RichText::new(t.title());
-                    if i == ex.active {
-                        label = label.strong();
-                    }
-                    if ui.selectable_label(i == ex.active, label).clicked() {
-                        menu.push(Action::SwitchTab(i));
-                    }
-                    let keys = if i == ex.active { "Ctrl+W" } else { "" };
-                    if icon_button(ui, Icon::Close, "Close tab", keys, true, false).clicked() {
-                        menu.push(Action::CloseTab(i));
-                    }
-                    ui.separator();
-                }
-                if icon_button(ui, Icon::Plus, "New tab", "Ctrl+T", true, false).clicked() {
-                    menu.push(Action::NewTab);
-                }
-            });
-        });
+        kit_shell::titlebar::resize_grip(ui.ctx());
 
-        // --- Folder filter (first, focused by default), navigation, and the current path
-        egui::Panel::top("nav").show(ui, |ui| {
+        // --- Title bar: the commands, then the window controls. The empty middle drags the window.
+        egui::Panel::top("titlebar").show(ui, |ui| {
+            let maximised = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
             ui.horizontal(|ui| {
+                ui.strong("File Manager");
+                ui.separator();
+                let t = ex.active_tab();
                 if icon_button(ui, Icon::Sidebar, "Quick navs panel", "Ctrl+B", true, self.navs_open).clicked() {
                     self.navs_open = !self.navs_open;
                 }
-                ui.separator();
-                let t = ex.active_tab();
                 if icon_button(ui, Icon::Back, "Back", "Alt+Left", t.index > 0, false).clicked() {
                     menu.push(Action::Back);
                 }
@@ -1205,24 +1250,9 @@ impl eframe::App for Gui {
                     menu.push(Action::Refresh);
                 }
                 ui.separator();
-                let path = t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "This PC".into());
-                let label = egui::Label::new(RichText::new(&path).monospace())
-                    .selectable(false)
-                    .sense(egui::Sense::click());
-                if ui.add(label).on_hover_text("Click to copy the path").clicked() {
-                    ui.ctx().copy_text(path.clone());
-                    self.toast = Some((format!("Copied {path}"), false, Instant::now()));
-                }
-            });
-        });
-
-        // --- Action bar
-        egui::Panel::top("actions").show(ui, |ui| {
-            ui.horizontal(|ui| {
                 if icon_button(ui, Icon::NewItem, "New folder or file", "Ctrl+N", true, false).clicked() {
                     self.prompt = Prompt::NewItem { is_dir: true, name: "New folder".into() };
                 }
-                ui.separator();
                 if icon_button(ui, Icon::Cut, "Cut", "Ctrl+X", true, false).clicked() {
                     menu.push(Action::Cut(ex.targets()));
                 }
@@ -1232,12 +1262,11 @@ impl eframe::App for Gui {
                 if icon_button(ui, Icon::Paste, "Paste", "Ctrl+V", ex.clipboard.is_some(), false).clicked() {
                     menu.push(Action::Paste);
                 }
-                if icon_button(ui, Icon::Rename, "Rename", "F2", true, false).clicked() {
-                    let t = ex.active_tab();
-                    if let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei])
-                        && !e.is_parent {
-                            self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
-                        }
+                if icon_button(ui, Icon::Rename, "Rename", "F2", true, false).clicked()
+                    && let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei])
+                    && !e.is_parent
+                {
+                    self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
                 }
                 if icon_button(ui, Icon::Trash, "Delete (moves to Recycle Bin)", "Ctrl+Delete", true, false).clicked() {
                     menu.push(Action::Delete(ex.targets()));
@@ -1260,6 +1289,91 @@ impl eframe::App for Gui {
                 ui.separator();
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
                     self.preview = !self.preview;
+                }
+                let drag_w = (ui.available_width() - 3.0 * 30.0).max(0.0);
+                let (_, drag) = ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::click_and_drag());
+                if drag.drag_started_by(egui::PointerButton::Primary) {
+                    ui.ctx().send_viewport_cmd(command_for(WindowAction::StartDrag, maximised));
+                }
+                if drag.double_clicked() {
+                    ui.ctx().send_viewport_cmd(command_for(WindowAction::Toggle, maximised));
+                }
+                if icon_button(ui, Icon::Minimise, "Minimise", "", true, false).clicked() {
+                    ui.ctx().send_viewport_cmd(command_for(WindowAction::Minimise, maximised));
+                }
+                let (max_icon, max_tip) = if maximised { (Icon::Restore, "Restore") } else { (Icon::Maximise, "Maximise") };
+                if icon_button(ui, max_icon, max_tip, "", true, false).clicked() {
+                    ui.ctx().send_viewport_cmd(command_for(WindowAction::Toggle, maximised));
+                }
+                if icon_button(ui, Icon::Close, "Close window", "", true, false).clicked() {
+                    ui.ctx().send_viewport_cmd(command_for(WindowAction::Close, maximised));
+                }
+            });
+        });
+
+        // --- Tab strip
+        egui::Panel::top("tabs").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, t) in ex.tabs.iter().enumerate() {
+                    let mut label = RichText::new(t.title());
+                    if i == ex.active {
+                        label = label.strong();
+                    }
+                    if ui.selectable_label(i == ex.active, label).clicked() {
+                        menu.push(Action::SwitchTab(i));
+                    }
+                    let keys = if i == ex.active { "Ctrl+W" } else { "" };
+                    if icon_button(ui, Icon::Close, "Close tab", keys, true, false).clicked() {
+                        menu.push(Action::CloseTab(i));
+                    }
+                    ui.separator();
+                }
+                if icon_button(ui, Icon::Plus, "New tab", "Ctrl+T", true, false).clicked() {
+                    menu.push(Action::NewTab);
+                }
+                ui.add_space(12.0);
+                // The path is plain text: clicking it copies it to the clipboard.
+                let t = ex.active_tab();
+                let path = t.cur().as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "This PC".into());
+                let label = egui::Label::new(RichText::new(&path).monospace())
+                    .selectable(false)
+                    .sense(egui::Sense::click());
+                if ui.add(label).on_hover_text("Click to copy the path").clicked() {
+                    ui.ctx().copy_text(path.clone());
+                    self.toast = Some((format!("Copied {path}"), false, Instant::now()));
+                }
+            });
+        });
+
+        // --- Filters: the quick-navs filter over the left column, the folder filter over the list.
+        egui::Panel::top("filters").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if self.navs_open {
+                    let nav_edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.nav_filter)
+                            .id(nav_filter_id())
+                            .desired_width(NAV_WIDTH)
+                            .hint_text("Filter navs"),
+                    );
+                    if nav_edit.gained_focus() {
+                        caret_to_end(ui.ctx(), nav_filter_id(), self.nav_filter.chars().count());
+                    }
+                    if nav_edit.changed() {
+                        // A new filter starts on the first nav, as the folder list does.
+                        self.nav_focus = Some(0);
+                    }
+                }
+                let folder = ui.add(
+                    egui::TextEdit::singleline(&mut self.filter_edit)
+                        .id(filter_id())
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Filter files and folders"),
+                );
+                if folder.gained_focus() {
+                    caret_to_end(ui.ctx(), filter_id(), self.filter_edit.chars().count());
+                }
+                if folder.changed() {
+                    menu.push(Action::SetFilter(self.filter_edit.clone()));
                 }
             });
         });
@@ -1309,9 +1423,9 @@ impl eframe::App for Gui {
         if self.navs_open {
             let current = ex.active_tab().cur().clone();
             egui::Panel::left("navs")
-                .resizable(true)
-                .default_size(210.0)
-                .min_size(160.0)
+                .resizable(false)
+                .default_size(NAV_WIDTH)
+                .min_size(NAV_WIDTH)
                 .show(ui, |ui| {
                     self.nav_panel(ui, &all, &mut menu, current);
                 });
@@ -1330,21 +1444,14 @@ impl eframe::App for Gui {
 
         // --- Main area: treemap or virtual list
         egui::CentralPanel::default().show(ui, |ui| {
-            // The folder filter sits over the list, like the quick-navs filter does over its list.
-            let filter = ui.add(
-                egui::TextEdit::singleline(&mut self.filter_edit)
-                    .id(filter_id())
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Filter files and folders"),
-            );
-            if filter.gained_focus() {
-                caret_to_end(ui.ctx(), filter_id(), self.filter_edit.chars().count());
-            }
-            if filter.changed() {
-                menu.push(Action::SetFilter(self.filter_edit.clone()));
-            }
-            ui.add_space(2.0);
             let t = ex.active_tab();
+            // Right-click anywhere on the list opens the dial at the pointer.
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && ui.input(|i| i.pointer.secondary_clicked())
+                && ui.max_rect().contains(pos)
+            {
+                self.radial = Some(pos);
+            }
             if let Some(err) = &t.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
                 return;
@@ -1389,6 +1496,7 @@ impl eframe::App for Gui {
 
             let sizes = ex.sizes.lock().unwrap();
             let analyzing = ex.analyzing() > 0;
+            let thumbs = &mut self.thumbs;
             let mods = ui.input(|i| i.modifiers);
             let (header_sort, header_asc) = (t.sort, t.ascending);
             let mut builder = TableBuilder::new(ui)
@@ -1444,15 +1552,11 @@ impl eframe::App for Gui {
                         let e = &t.entries[t.view[vi]];
                         row.set_selected(t.selected.contains(&e.path));
                         row.col(|ui| {
-                            let icon = if e.is_parent {
-                                "⬆"
-                            } else if e.is_dir {
-                                "📁"
-                            } else {
-                                "📄"
-                            };
-                            // Non-selectable text: clicks go to the row, not a text cursor.
-                            ui.add(egui::Label::new(format!("{icon} {}", e.name)).selectable(false).truncate());
+                            ui.horizontal(|ui| {
+                                row_icon(ui, e, thumbs);
+                                // Non-selectable text: clicks go to the row, not a text cursor.
+                                ui.add(egui::Label::new(&e.name).selectable(false).truncate());
+                            });
                         });
                         row.col(|ui| {
                             ui.add(egui::Label::new(fmt_time(e.modified)).selectable(false));
@@ -1480,43 +1584,56 @@ impl eframe::App for Gui {
                         } else if resp.clicked() {
                             menu.push(Action::SelectRow { index: vi, ctrl: mods.ctrl, shift: mods.shift });
                         }
-                        if !e.is_parent {
-                            resp.context_menu(|ui| {
-                                if ui.button("Open").clicked() {
-                                    menu.push(Action::Open(e.path.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("Open in Explorer").clicked() {
-                                    menu.push(Action::OpenExternal(e.path.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Cut").clicked() {
-                                    menu.push(Action::Cut(ex.targets()));
-                                    ui.close();
-                                }
-                                if ui.button("Copy").clicked() {
-                                    menu.push(Action::Copy(ex.targets()));
-                                    ui.close();
-                                }
-                                if ui.button("Paste").clicked() {
-                                    menu.push(Action::Paste);
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Rename").clicked() {
-                                    self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
-                                    ui.close();
-                                }
-                                if ui.button("Delete").clicked() {
-                                    menu.push(Action::Delete(ex.targets()));
-                                    ui.close();
-                                }
-                            });
+
+                        if resp.secondary_clicked() && !t.selected.contains(&e.path) {
+                            menu.push(Action::SelectRow { index: vi, ctrl: false, shift: false });
                         }
                     });
                 });
         });
+
+        // The right-click dial. Its picks do what the matching toolbar button does.
+        if let Some(at) = self.radial {
+            let no_target = if ex.targets().is_empty() { Some("Select something first".to_string()) } else { None };
+            let items = vec![
+                radial::Item::new(Icon::Forward, "Open", DialCmd::Open).disabled(no_target.clone()),
+                radial::Item::new(Icon::Launch, "Open in Explorer", DialCmd::OpenExternal).disabled(no_target.clone()),
+                radial::Item::new(Icon::Cut, "Cut", DialCmd::Cut).disabled(no_target.clone()),
+                radial::Item::new(Icon::Copy, "Copy", DialCmd::Copy).disabled(no_target.clone()),
+                radial::Item::new(Icon::Paste, "Paste", DialCmd::Paste)
+                    .disabled(ex.clipboard.is_none().then(|| "Nothing to paste".to_string())),
+                radial::Item::new(Icon::Rename, "Rename", DialCmd::Rename).disabled(no_target.clone()),
+                radial::Item::new(Icon::Trash, "Delete", DialCmd::Delete).disabled(no_target.clone()),
+                radial::Item::new(Icon::NewItem, "New folder or file", DialCmd::New),
+            ];
+            match radial::show(&ctx, at, None, items, Vec::new(), Vec::new(), |p, icon, r, c| {
+                draw_icon(p, r, *icon, c)
+            }) {
+                Some(Outcome::Picked(cmd)) => {
+                    self.radial = None;
+                    let t = ex.active_tab();
+                    let first = ex.targets().into_iter().next();
+                    match cmd {
+                        DialCmd::Open => menu.extend(first.map(Action::Open)),
+                        DialCmd::OpenExternal => menu.extend(first.map(Action::OpenExternal)),
+                        DialCmd::Cut => menu.push(Action::Cut(ex.targets())),
+                        DialCmd::Copy => menu.push(Action::Copy(ex.targets())),
+                        DialCmd::Paste => menu.push(Action::Paste),
+                        DialCmd::Delete => menu.push(Action::Delete(ex.targets())),
+                        DialCmd::Rename => {
+                            if let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei])
+                                && !e.is_parent
+                            {
+                                self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
+                            }
+                        }
+                        DialCmd::New => self.prompt = Prompt::NewItem { is_dir: true, name: "New folder".into() },
+                    }
+                }
+                Some(Outcome::Close) => self.radial = None,
+                None => {}
+            }
+        }
 
         // Dialogs and actions run after drawing, while the lock is still held.
         if let Some(a) = draw_prompt(&ctx, &mut self.prompt) {

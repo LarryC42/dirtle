@@ -1169,6 +1169,7 @@ dependencies = [
  "egui_extras",
  "ignore",
  "image",
+ "kit-shell",
  "serde_json",
  "trash",
  "windows",
@@ -1387,7 +1388,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "peniko",
- "png",
+ "png 0.18.1",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -1730,7 +1731,7 @@ dependencies = [
  "image-webp",
  "moxcms",
  "num-traits",
- "png",
+ "png 0.18.1",
  "tiff",
  "zune-core",
  "zune-jpeg",
@@ -1901,6 +1902,30 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kit-keys"
+version = "0.1.0"
+source = "git+https://github.com/LarryC42/kit#b8cb25650d573b2732c933e05d1cce2e0e47a403"
+
+[[package]]
+name = "kit-markdown"
+version = "0.1.0"
+source = "git+https://github.com/LarryC42/kit#b8cb25650d573b2732c933e05d1cce2e0e47a403"
+
+[[package]]
+name = "kit-shell"
+version = "0.1.0"
+source = "git+https://github.com/LarryC42/kit#b8cb25650d573b2732c933e05d1cce2e0e47a403"
+dependencies = [
+ "eframe",
+ "kit-keys",
+ "kit-markdown",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "winreg",
+]
 
 [[package]]
 name = "kurbo"
@@ -2761,6 +2786,19 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "png"
+version = "0.17.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
+dependencies = [
+ "bitflags 1.3.2",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
+]
 
 [[package]]
 name = "png"
@@ -3732,7 +3770,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
- "png",
+ "png 0.18.1",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -3748,7 +3786,7 @@ dependencies = [
  "fearless_simd_macros",
  "glifo",
  "hashbrown 0.17.2",
- "png",
+ "png 0.18.1",
  "vello_common",
 ]
 
@@ -4473,6 +4511,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winreg"
+version = "0.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb5a765337c50e9ec252c2069be9bf91c7df47afb103b642ba3a53bf8101be97"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

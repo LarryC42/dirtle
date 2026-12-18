@@ -6,6 +6,7 @@ use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 /// Longest side of a decoded image, in pixels. Large enough for the preview pane.
 const THUMB_PX: u32 = 512;
@@ -20,6 +21,8 @@ pub struct Thumbs {
     ctx: Context,
     images: HashMap<PathBuf, Slot>,
     icons: HashMap<String, Option<TextureHandle>>,
+    /// Icon lookups that found nothing, with when to try again (the shell can fail once, then work).
+    icon_retry: HashMap<String, Instant>,
     /// Paths to decode, sent to the worker thread.
     requests: Sender<PathBuf>,
     /// Decoded images coming back from the worker thread.
@@ -40,7 +43,7 @@ impl Thumbs {
                 worker_ctx.request_repaint();
             }
         });
-        Self { ctx, images: HashMap::new(), icons: HashMap::new(), requests, done }
+        Self { ctx, images: HashMap::new(), icons: HashMap::new(), icon_retry: HashMap::new(), requests, done }
     }
 
     fn drain(&mut self) {
@@ -86,14 +89,24 @@ impl Thumbs {
             format!("ext:{ext}")
         };
         if !self.icons.contains_key(&key) {
-            let tex = shell::icon_rgba(path).map(|(w, h, rgba)| {
-                self.ctx.load_texture(
-                    key.clone(),
-                    ColorImage::from_rgba_unmultiplied([w, h], &rgba),
-                    TextureOptions::LINEAR,
-                )
-            });
-            self.icons.insert(key.clone(), tex);
+            if self.icon_retry.get(&key).is_some_and(|&at| Instant::now() < at) {
+                return None;
+            }
+            match shell::icon_rgba(path) {
+                Some((w, h, rgba)) => {
+                    let tex = self.ctx.load_texture(
+                        key.clone(),
+                        ColorImage::from_rgba_unmultiplied([w, h], &rgba),
+                        TextureOptions::LINEAR,
+                    );
+                    self.icon_retry.remove(&key);
+                    self.icons.insert(key.clone(), Some(tex));
+                }
+                None => {
+                    self.icon_retry.insert(key.clone(), Instant::now() + Duration::from_secs(2));
+                    return None;
+                }
+            }
         }
         self.icons.get(&key).and_then(|t| t.as_ref())
     }
