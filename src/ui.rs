@@ -5,9 +5,9 @@ use crate::thumbs::Thumbs;
 use kit_shell::radial::{self, Outcome};
 use kit_shell::titlebar::{command_for, WindowAction};
 use crate::navs::{Nav, NavIcon, NavStore};
+use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, Key, Modifiers, RichText};
 use egui_extras::{Column, TableBuilder};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,6 +30,8 @@ pub struct Gui {
     scroll_to_focus: bool,
     /// Where the right-click dial is open (screen position), if it is.
     radial: Option<egui::Pos2>,
+    /// Each tab's rectangle as last drawn, for hover.
+    tab_rects: Vec<egui::Rect>,
     /// Folder and focused row as last drawn; a change scrolls the focused row into view.
     last_focus: Option<(Option<PathBuf>, Option<usize>)>,
     toast: Option<(String, bool, Instant)>,
@@ -71,6 +73,7 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 scroll_to_focus: false,
                 last_focus: None,
                 radial: None,
+                tab_rects: Vec::new(),
                 toast: None,
                 preview: true,
                 navs: NavStore::load(),
@@ -102,6 +105,45 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
         state.cursor.set_char_range(Some(all));
         state.store(ctx, id);
     }
+}
+
+/// Whether the filter text is meant as a path: it has a separator or a drive.
+fn looks_like_path(text: &str) -> bool {
+    text.contains('\\') || text.contains('/') || text.contains(':')
+}
+
+/// A path typed as `C:\...` or starting with a separator.
+fn is_absolute(text: &str) -> bool {
+    text.len() >= 2 && text.as_bytes()[1] == b':' || text.starts_with('\\') || text.starts_with('/')
+}
+
+/// Walks a typed path from `base` one folder at a time. Returns the deepest folder that exists
+/// and the part that did not match (empty when all of it did). `..` goes up, `.` stays.
+fn resolve_typed_path(base: &Path, text: &str) -> (PathBuf, String) {
+    let norm = text.replace('/', "\\");
+    let mut segs: Vec<&str> = norm.split('\\').filter(|s| !s.is_empty()).collect();
+    let mut cur: PathBuf = if text.len() >= 2 && text.as_bytes()[1] == b':' {
+        let drive = segs.remove(0);
+        PathBuf::from(format!("{drive}\\"))
+    } else if is_absolute(text) {
+        base.ancestors().last().map(Path::to_path_buf).unwrap_or_else(|| base.to_path_buf())
+    } else {
+        base.to_path_buf()
+    };
+    let mut i = 0;
+    while i < segs.len() {
+        let next = match segs[i] {
+            "." => cur.clone(),
+            ".." => cur.parent().map(Path::to_path_buf).unwrap_or_else(|| cur.clone()),
+            s => cur.join(s),
+        };
+        if !matches!(segs[i], "." | "..") && !next.is_dir() {
+            break;
+        }
+        cur = next;
+        i += 1;
+    }
+    (cur, segs[i..].join("\\"))
 }
 
 fn fmt_time(t: Option<SystemTime>) -> String {
@@ -174,7 +216,7 @@ enum Icon {
 
 fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32) {
     let pt = |x: f32, y: f32| r.min + egui::vec2(x * r.width(), y * r.height());
-    let st = egui::Stroke::new(1.6, color);
+    let st = egui::Stroke::new(1.3, color);
     let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], st);
     let rect = |a: (f32, f32), b: (f32, f32)| {
         p.rect_stroke(egui::Rect::from_min_max(pt(a.0, a.1), pt(b.0, b.1)), 1.0, st, egui::StrokeKind::Inside)
@@ -318,6 +360,26 @@ fn draw_icon(p: &egui::Painter, r: egui::Rect, icon: Icon, color: egui::Color32)
 
 /// A drawn icon button with a rich tooltip: the name in bold and its shortcut underneath.
 /// Disabled buttons stay hoverable so the tooltip still explains them.
+/// A window control: 46 points wide. Close turns red on hover, as Windows' own does.
+fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str, danger: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 28.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let mut color = visuals.text_color();
+        let p = ui.painter();
+        if resp.hovered() {
+            if danger {
+                p.rect_filled(rect, 0.0, egui::Color32::from_rgb(196, 43, 28));
+                color = egui::Color32::WHITE;
+            } else {
+                p.rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+            }
+        }
+        draw_icon(p, egui::Rect::from_center_size(rect.center(), egui::vec2(10.0, 10.0)), icon, color);
+    }
+    resp.on_hover_text(tip)
+}
+
 fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bool, active: bool) -> egui::Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 26.0), sense);
@@ -330,7 +392,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str, keys: &str, enabled: bo
             p.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
         }
         let color = if enabled { visuals.text_color() } else { visuals.weak_text_color() };
-        draw_icon(p, rect.shrink(7.0), icon, color);
+        draw_icon(p, rect.shrink(5.0), icon, color);
     }
     resp.on_hover_ui(|ui| {
         ui.strong(tip);
@@ -960,7 +1022,8 @@ fn keys(
     if ctrl_t {
         out.push(Action::NewTab);
     }
-    if ctrl_w {
+    let ctrl_f4 = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F4));
+    if ctrl_w || ctrl_f4 {
         out.push(Action::CloseTab(ex.active));
     }
     if ctrl_tab && !ex.tabs.is_empty() {
@@ -1018,6 +1081,19 @@ fn keys(
     let (enter, f2) = ctx.input_mut(|i| {
         (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::F2))
     });
+    // A typed path (with \\ or a drive) in the filter: Enter goes to the deepest folder that exists,
+    // and whatever did not match stays in the filter so the user can see what is wrong.
+    let base = t.cur().clone();
+    if enter && dir_keys && looks_like_path(filter_edit) && (base.is_some() || is_absolute(filter_edit)) {
+        let (dest, rest) = resolve_typed_path(base.as_deref().unwrap_or(Path::new("")), filter_edit);
+        out.push(Action::SetFilter(String::new()));
+        if Some(&dest) != base.as_ref() {
+            out.push(Action::Navigate(Some(dest)));
+        }
+        out.push(Action::SetFilter(rest.clone()));
+        *filter_edit = rest;
+        return out;
+    }
 
     // A row is always focused when the list has rows, so movement has a base.
     let base = t.focus.map(|f| f as isize).unwrap_or(0);
@@ -1294,7 +1370,7 @@ impl eframe::App for Gui {
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
                     self.preview = !self.preview;
                 }
-                let drag_w = (ui.available_width() - 3.0 * 30.0).max(0.0);
+                let drag_w = (ui.available_width() - 3.0 * 46.0).max(0.0);
                 let (_, drag) = ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::click_and_drag());
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::StartDrag, maximised));
@@ -1302,14 +1378,14 @@ impl eframe::App for Gui {
                 if drag.double_clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Toggle, maximised));
                 }
-                if icon_button(ui, Icon::Minimise, "Minimise", "", true, false).clicked() {
+                if window_button(ui, Icon::Minimise, "Minimise", false).clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Minimise, maximised));
                 }
                 let (max_icon, max_tip) = if maximised { (Icon::Restore, "Restore") } else { (Icon::Maximise, "Maximise") };
-                if icon_button(ui, max_icon, max_tip, "", true, false).clicked() {
+                if window_button(ui, max_icon, max_tip, false).clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Toggle, maximised));
                 }
-                if icon_button(ui, Icon::Close, "Close window", "", true, false).clicked() {
+                if window_button(ui, Icon::Close, "Close window", true).clicked() {
                     ui.ctx().send_viewport_cmd(command_for(WindowAction::Close, maximised));
                 }
             });
@@ -1318,20 +1394,30 @@ impl eframe::App for Gui {
         // --- Tab strip
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
+                let pointer = ui.input(|i| i.pointer.hover_pos());
+                let mut rects = Vec::new();
                 for (i, t) in ex.tabs.iter().enumerate() {
-                    let mut label = RichText::new(t.title());
-                    if i == ex.active {
-                        label = label.strong();
-                    }
-                    if ui.selectable_label(i == ex.active, label).clicked() {
-                        menu.push(Action::SwitchTab(i));
-                    }
-                    let keys = if i == ex.active { "Ctrl+W" } else { "" };
-                    if icon_button(ui, Icon::Close, "Close tab", keys, true, false).clicked() {
-                        menu.push(Action::CloseTab(i));
-                    }
+                    // Hover is taken from the tab's rectangle as last drawn.
+                    let hovered = pointer.is_some_and(|p| self.tab_rects.get(i).is_some_and(|r| r.contains(p)));
+                    let row = ui.horizontal(|ui| {
+                        let mut label = RichText::new(t.title());
+                        if i == ex.active {
+                            label = label.strong();
+                        }
+                        if ui.selectable_label(i == ex.active, label).clicked() {
+                            menu.push(Action::SwitchTab(i));
+                        }
+                        if ex.tabs.len() > 1
+                            && hovered
+                            && icon_button(ui, Icon::Close, "Close tab", "Ctrl+W or Ctrl+F4", true, false).clicked()
+                        {
+                            menu.push(Action::CloseTab(i));
+                        }
+                    });
+                    rects.push(row.response.rect);
                     ui.separator();
                 }
+                self.tab_rects = rects;
                 if icon_button(ui, Icon::Plus, "New tab", "Ctrl+T", true, false).clicked() {
                     menu.push(Action::NewTab);
                 }
@@ -1652,5 +1738,25 @@ impl eframe::App for Gui {
         drop(guard);
 
         ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 400 }));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod path_entry_tests {
+    use super::resolve_typed_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn typed_paths_go_as_far_as_they_exist() {
+        let base = Path::new(r"C:\Windows\System32");
+        // Up one, then into a folder that exists.
+        assert_eq!(resolve_typed_path(base, r"..\Boot"), (PathBuf::from(r"C:\Windows\Boot"), String::new()));
+        // A missing folder stops the walk and is left as the filter text.
+        assert_eq!(
+            resolve_typed_path(base, r"..\nope\deeper"),
+            (PathBuf::from(r"C:\Windows"), r"nope\deeper".to_string())
+        );
+        // Drive-absolute paths start at the drive root.
+        assert_eq!(resolve_typed_path(base, r"C:\Windows\Boot"), (PathBuf::from(r"C:\Windows\Boot"), String::new()));
     }
 }

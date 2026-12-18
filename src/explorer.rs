@@ -952,8 +952,9 @@ impl Explorer {
                 if i >= self.tabs.len() {
                     return Err(format!("no tab at index {i}"));
                 }
+                // The last tab stays open.
                 if self.tabs.len() == 1 {
-                    self.tabs[0] = Tab::new(dirs::home_dir());
+                    return Ok(());
                 } else {
                     self.tabs.remove(i);
                     if self.active >= self.tabs.len() {
