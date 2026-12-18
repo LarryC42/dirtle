@@ -58,10 +58,10 @@ const TREE: [(&str, [Subfolder; 2]); 3] = [
 /// The trips the lead turtle makes, as (folder, subfolder, file).
 const TRIPS: [(usize, usize, usize); 6] = [(1, 0, 0), (2, 0, 0), (0, 1, 0), (1, 1, 1), (2, 1, 1), (0, 0, 1)];
 
-const OUT: f64 = 1.5; // seconds to walk one level down
-const STAY: f64 = 1.5; // looking at the file
-const BACK: f64 = 1.0; // seconds per level on the way back
-const REST: f64 = 0.5;
+const OUT: f64 = 7.0; // seconds to walk one level down
+const STAY: f64 = 2.5; // looking at the file
+const BACK: f64 = 6.0; // seconds per level on the way back
+const REST: f64 = 1.5;
 const TRIP: f64 = 3.0 * OUT + STAY + 3.0 * BACK + REST;
 
 /// Where the lead turtle is on its trip.
@@ -78,7 +78,8 @@ struct Walk {
 fn walk(t: f64) -> Walk {
     let trip = TRIPS[(t / TRIP) as usize % TRIPS.len()];
     let s = t % TRIP;
-    let ease = |u: f64| (u * u * (3.0 - 2.0 * u)) as f32;
+    // Mostly a steady plod, easing a little at each stop.
+    let ease = |u: f64| (0.7 * u + 0.3 * u * u * (3.0 - 2.0 * u)) as f32;
     let (depth, returning, at_file, moving) = if s < 3.0 * OUT {
         let leg = (s / OUT).floor();
         (leg as f32 + ease(s / OUT - leg), false, None, true)
@@ -273,16 +274,16 @@ fn scene(ui: &mut egui::Ui, art: &Art, t: f64) {
 
     // The two strollers on the ground, one each way, wrapping round.
     let span = WIDTH as f64 + 160.0;
-    let x1 = rect.left() - 80.0 + ((t * 15.0) % span) as f32;
-    turtle(&p, &art.turtles[1], egui::pos2(x1, ground + 1.0), 44.0, false, (t * 7.0) as f32, true);
-    let x2 = rect.right() + 80.0 - ((t * 9.0 + 300.0) % span) as f32;
-    turtle(&p, &art.turtles[2], egui::pos2(x2, ground + 3.0), 58.0, true, (t * 5.0) as f32, true);
+    let x1 = rect.left() - 80.0 + ((t * 9.0) % span) as f32;
+    turtle(&p, &art.turtles[1], egui::pos2(x1, ground + 1.0), 44.0, false, (t * 4.0) as f32, true);
+    let x2 = rect.right() + 80.0 - ((t * 5.5 + 300.0) % span) as f32;
+    turtle(&p, &art.turtles[2], egui::pos2(x2, ground + 3.0), 58.0, true, (t * 2.6) as f32, true);
 
     // The lead turtle walks the route, standing just left of each node it reaches.
     let stops = [root, folder(fi), sub(si), file(li)].map(|n| n + egui::vec2(-46.0, 17.0));
     let leg = (w.depth.floor() as usize).min(2);
     let at = curve(stops[leg], stops[leg + 1], w.depth - leg as f32);
-    turtle(&p, &art.turtles[0], at, 56.0, w.returning && w.moving, (t * 9.0) as f32, w.moving);
+    turtle(&p, &art.turtles[0], at, 56.0, w.returning && w.moving, (t * 3.2) as f32, w.moving);
 
     p.rect_filled(Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 2.0), rect.max), 0.0, theme::ACCENT);
 }
