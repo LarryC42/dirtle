@@ -129,6 +129,8 @@ To open at a particular folder, give the path:
 .\dirtle.exe C:\Projects
 ```
 
+There is one window. Starting Dirtle again brings the open window forward; a folder given to the second start opens in a new tab of that window.
+
 Dirtle keeps its list of each drive's files in `%LOCALAPPDATA%\dirtle`. Delete that folder at any time; the lists are made again when needed.
 
 ## Automation (MCP)

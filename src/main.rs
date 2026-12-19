@@ -32,6 +32,7 @@ mod rules;
 mod mcp;
 mod scan;
 mod shell;
+mod single;
 mod sunburst;
 mod theme;
 mod thumbs;
@@ -49,10 +50,16 @@ fn main() {
     if mcp_mode {
         attach_stdio_if_needed();
     }
+    let folder = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
+
+    // One window: a later launch hands its folder to the running window and exits.
+    if !mcp_mode && single::hand_over(folder.as_deref()) {
+        return;
+    }
 
     let ex = Arc::new(Mutex::new(Explorer::new()));
     // `dirtle <folder>` opens the window at that folder.
-    if let Some(dir) = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from)
+    if let Some(dir) = folder
         && dir.is_dir()
     {
         let _ = ex.lock().unwrap().apply(explorer::Action::Navigate(Some(dir)));
@@ -65,6 +72,8 @@ fn main() {
     if mcp_mode {
         let server_state = ex.clone();
         std::thread::spawn(move || mcp::serve(server_state));
+    } else {
+        single::listen(ex.clone());
     }
     if let Err(e) = ui::run(ex) {
         eprintln!("window error: {e}");
