@@ -1,6 +1,6 @@
 # Views: list, large icons, treemap, blocks, cone tree, and files by type, size and date
 
-Dirtle shows a folder's items five ways. Press **F4** to step through them in order, or use the five view buttons in the title bar.
+Dirtle shows a folder's items five ways. Press **F4** to step through them in order, or use the five view buttons at the right of the tabs line.
 
 **List** → **Large icons** → **Treemap** → **Blocks** → **Cone tree** → back to List
 
@@ -103,7 +103,7 @@ The tree is two levels deep. Each ring shows at most 40 items; a note at the top
 
 ## Files by type
 
-Press **F6**, or use its button in the title bar. Press **F6** again to go back to the view you came from. **F4** also leaves it, for the list.
+Press **F6**, or use its button at the right of the tabs line. Press **F6** again to go back to the view you came from. **F4** also leaves it, for the list.
 
 Answers "which kinds of file are using the space?" Dirtle looks through the folder **and every folder below it**, and adds up the files by extension.
 

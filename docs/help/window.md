@@ -2,24 +2,21 @@
 
 ## The title bar
 
-Dirtle draws its own title bar, so every command is one click away.
+Dirtle draws its own title bar, so every command is one click away. The tabs line under it holds the tabs, the folder's path, and at its right-hand end the five file views and the three whole-folder views.
 
-![The left half of the title bar, with groups 1 to 4](../img/titlebar-1.png)
+![The title bar and the tabs line](../img/titlebar.png)
 
-![The right half of the title bar, with groups 5 to 8](../img/titlebar-2.png)
-
-The numbers in the picture match this table:
-
-| # | Group | Buttons |
+| Where | Group | Buttons |
 |---|---|---|
-| 1 | Quick navs | Show or hide the quick navs column |
-| 2 | Navigation | Back, Forward, Up, Refresh |
-| 3 | Files | New, Cut, Copy, Paste, Rename, Delete |
-| 4 | Visibility | Show hidden items |
-| 5 | Views | List, Large icons, Treemap, Blocks, Cone tree. Then, set apart, Files by type, by size and by date |
-| 6 | Preview | Show or hide the preview pane |
-| 7 | Help | Help, About |
-| 8 | Window | Minimise, Maximise or Restore, Close |
+| Title bar | Quick navs | Show or hide the quick navs column |
+| Title bar | Navigation | Back, Forward, Up, Refresh |
+| Title bar | Files | New, Cut, Copy, Paste, Rename, Delete |
+| Title bar | Visibility | Show hidden items |
+| Title bar | Preview | Show or hide the preview pane |
+| Title bar | Help | Help, About |
+| Title bar | Window | Minimise, Maximise or Restore, Close |
+| Tabs line, at the right | Views | List, Large icons, Treemap, Blocks, Cone tree |
+| Tabs line, at the right | Whole folder | Files by type (F6), Files by size (F7), Files by date (F8) |
 
 **Hover any button** to see what it does and its keyboard shortcut. A button is highlighted while its feature is on.
 

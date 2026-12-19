@@ -2272,31 +2272,6 @@ impl eframe::App for Gui {
                     menu.push(Action::SetVisibility(Visibility { hidden: !ex.vis.hidden }));
                 }
                 ui.separator();
-                // F4 cycles list -> large icons -> treemap -> blocks -> cone tree; each button also switches directly.
-                for (icon, tip, mode) in [
-                    (Icon::List, "List view", ViewMode::List),
-                    (Icon::Grid, "Large icons view", ViewMode::Icons),
-                    (Icon::Treemap, "Treemap view", ViewMode::Treemap),
-                    (Icon::Blocks, "Blocks view: a city where bigger items stand taller", ViewMode::Blocks),
-                    (Icon::Cone, "Cone tree view: the folder and the folders inside it as a turning 3D tree", ViewMode::Cone),
-                ] {
-                    if icon_button(ui, icon, tip, "F4 cycles views", true, ex.view == mode).clicked() {
-                        menu.push(Action::SetView(mode));
-                    }
-                }
-                ui.separator();
-                // Not a view of the folder's items, so it stands apart with its own key.
-                let showing = ex.view == ViewMode::Types;
-                for (icon, tip, key, want) in [
-                    (Icon::Types, "Files by type: what each kind of file takes up, in this folder and everything below it", "F6", Space::Type),
-                    (Icon::BySize, "Files by size: every file in this folder and below it, the biggest first", "F7", Space::Size),
-                    (Icon::ByDate, "Files by date: every file in this folder and below it, the most recently created first", "F8", Space::Date),
-                ] {
-                    if icon_button(ui, icon, tip, key, true, showing && self.space() == want).clicked() && self.go_space(want, showing) {
-                        menu.push(Action::ToggleTypes);
-                    }
-                }
-                ui.separator();
                 if icon_button(ui, Icon::Preview, "Preview pane", "Ctrl+P", true, self.preview).clicked() {
                     self.preview = !self.preview;
                 }
@@ -2381,6 +2356,33 @@ impl eframe::App for Gui {
                     ui.ctx().copy_text(path.clone());
                     self.toast = Some((format!("Copied {path}"), false, Instant::now()));
                 }
+                // The views and the three whole-folder views sit at the right of this line.
+                // Right-to-left layout adds from the right, so the list is reversed to read Type, Size, Date.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let showing = ex.view == ViewMode::Types;
+                    for (icon, tip, key, want) in [
+                        (Icon::ByDate, "Files by date: every file in this folder and below it, the most recently created first", "F8", Space::Date),
+                        (Icon::BySize, "Files by size: every file in this folder and below it, the biggest first", "F7", Space::Size),
+                        (Icon::Types, "Files by type: what each kind of file takes up, in this folder and everything below it", "F6", Space::Type),
+                    ] {
+                        if icon_button(ui, icon, tip, key, true, showing && self.space() == want).clicked() && self.go_space(want, showing) {
+                            menu.push(Action::ToggleTypes);
+                        }
+                    }
+                    ui.separator();
+                    // F4 cycles list -> large icons -> treemap -> blocks -> cone tree; each button also switches directly.
+                    for (icon, tip, mode) in [
+                        (Icon::List, "List view", ViewMode::List),
+                        (Icon::Grid, "Large icons view", ViewMode::Icons),
+                        (Icon::Treemap, "Treemap view", ViewMode::Treemap),
+                        (Icon::Blocks, "Blocks view: a city where bigger items stand taller", ViewMode::Blocks),
+                        (Icon::Cone, "Cone tree view: the folder and the folders inside it as a turning 3D tree", ViewMode::Cone),
+                    ] {
+                        if icon_button(ui, icon, tip, "F4 cycles views", true, ex.view == mode).clicked() {
+                            menu.push(Action::SetView(mode));
+                        }
+                    }
+                });
             });
         });
 

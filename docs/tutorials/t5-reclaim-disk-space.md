@@ -70,7 +70,7 @@ It goes to the Recycle Bin, so the space is not freed yet. That is your safety n
 
 If a folder is large but looks nearly empty, the space is in hidden items.
 
-1. Press **F4** until the list returns, or click the List button in the title bar.
+1. Press **F4** until the list returns, or click the List button at the right of the tabs line.
 2. Press **Ctrl+H** to show hidden items.
 
 Hidden folders such as caches and `.git` histories now appear with their sizes.
