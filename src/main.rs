@@ -50,7 +50,12 @@ fn main() {
     if mcp_mode {
         attach_stdio_if_needed();
     }
-    let folder = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
+    // Made absolute here: a running window that is handed the folder has its own current
+    // directory, and "." must mean the one this launch was started in.
+    let folder = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map(|a| std::path::absolute(a).unwrap_or_else(|_| std::path::PathBuf::from(a)));
 
     // One window: a later launch hands its folder to the running window and exits.
     if !mcp_mode && single::hand_over(folder.as_deref()) {

@@ -41,7 +41,7 @@ pub fn read(dir: &Path, depth: usize, hidden: bool, cap: usize) -> Node {
         }
         true
     });
-    found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::explorer::cmp_ignore_case(&a.0, &b.0)));
     node.more = found.len().saturating_sub(cap);
     for (name, is_dir, link, size) in found.into_iter().take(cap) {
         let path = dir.join(&name);

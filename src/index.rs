@@ -104,19 +104,39 @@ impl Index {
 
     /// Forgets files that were deleted: each path is a file, or a folder whose contents all went.
     pub fn remove(&mut self, deleted: &[PathBuf]) {
+        // Everything deleted is gathered first, so the files are gone through once however
+        // many were deleted.
+        let mut gone_dirs = vec![false; self.dir_parent.len()];
+        let mut any_dir = false;
+        let mut gone_files: HashMap<u32, Vec<String>> = HashMap::new();
         for path in deleted {
             if let Some(dir) = self.find_dir(path) {
-                let inside = self.inside(dir);
-                for d in self.file_dir.iter_mut().filter(|d| **d != GONE) {
-                    if inside[*d as usize] {
-                        *d = GONE;
-                    }
-                }
+                gone_dirs[dir as usize] = true;
+                any_dir = true;
             } else if let (Some(parent), Some(name)) = (path.parent().and_then(|p| self.find_dir(p)), path.file_name()) {
-                let name = name.to_string_lossy().to_lowercase();
-                if let Some(k) = (0..self.file_dir.len()).find(|&k| self.file_dir[k] == parent && self.name(self.file_name[k]).to_lowercase() == name) {
-                    self.file_dir[k] = GONE;
-                }
+                gone_files.entry(parent).or_default().push(name.to_string_lossy().to_lowercase());
+            }
+        }
+        if any_dir {
+            // A parent's number is smaller than its folders', so one pass in order settles them all.
+            for i in 1..gone_dirs.len() {
+                gone_dirs[i] |= gone_dirs[self.dir_parent[i] as usize];
+            }
+        } else if gone_files.is_empty() {
+            return;
+        }
+        for k in 0..self.file_dir.len() {
+            let dir = self.file_dir[k];
+            if dir == GONE {
+                continue;
+            }
+            let gone = gone_dirs[dir as usize]
+                || gone_files.get(&dir).is_some_and(|names| {
+                    let name = self.name(self.file_name[k]).to_lowercase();
+                    names.contains(&name)
+                });
+            if gone {
+                self.file_dir[k] = GONE;
             }
         }
     }
@@ -304,18 +324,20 @@ pub struct Store {
     cache: Option<PathBuf>,
     /// Index this folder instead of whole drives. For tests.
     scope: Option<PathBuf>,
+    /// Held while an index is written, so two saves never write the same file at once.
+    saving: Arc<Mutex<()>>,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Self { inner: Default::default(), cache: dirs::cache_dir().map(|c| c.join("dirtle")), scope: None }
+        Self { inner: Default::default(), cache: dirs::cache_dir().map(|c| c.join("dirtle")), scope: None, saving: Default::default() }
     }
 }
 
 impl Store {
     #[cfg(test)]
     pub fn scoped(scope: PathBuf, cache: Option<PathBuf>) -> Self {
-        Self { inner: Default::default(), cache, scope: Some(scope) }
+        Self { inner: Default::default(), cache, scope: Some(scope), saving: Default::default() }
     }
 
     /// The top of the index that covers `path`: its drive, or its network share.
@@ -377,6 +399,7 @@ impl Store {
         let index = index.unwrap_or_else(|| {
             let ix = build(root, &progress);
             if let Some(f) = &file {
+                let _saving = self.saving.lock().unwrap();
                 let _ = ix.save(f);
             }
             ix
@@ -398,7 +421,9 @@ impl Store {
         let Some(ix) = self.inner.lock().unwrap().ready.get(&root).cloned() else { return };
         ix.write().unwrap().remove(deleted);
         if let Some(file) = self.cache_file(&root) {
+            let saving = self.saving.clone();
             std::thread::spawn(move || {
+                let _saving = saving.lock().unwrap();
                 let _ = ix.read().unwrap().save(&file);
             });
         }

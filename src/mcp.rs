@@ -183,8 +183,10 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
         }
         "bench_scan" => {
             let p = PathBuf::from(str_arg(a, "path")?);
-            let e = ex.lock().unwrap();
-            Ok(e.benchmark(&p))
+            // Only the sizes are borrowed: the explorer is not held while the scans run, so a
+            // window mirroring this server stays live.
+            let sizes = ex.lock().unwrap().sizes.clone();
+            Ok(scan::benchmark(&p, sizes))
         }
         "treemap_layout" => {
             let (w, h) = (

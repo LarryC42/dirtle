@@ -202,6 +202,9 @@ impl Batch {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+        // Taking the queue's lock first means no worker is between its check of the flag and
+        // its wait, where it would miss this wake-up and sleep for good.
+        let _queue = self.queue.lock().unwrap();
         self.ready.notify_all();
     }
 

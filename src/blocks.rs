@@ -32,7 +32,17 @@ pub fn district(is_dir: bool, ext: &str) -> usize {
     if is_dir {
         return 0;
     }
-    match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
+    // Lower-cased on the stack: this is asked for every item on every frame. No extension
+    // listed below is longer than the buffer, so a longer one is "Other" at once.
+    let ext = ext.trim_start_matches('.').as_bytes();
+    let mut buf = [0u8; 8];
+    if ext.len() > buf.len() {
+        return 7;
+    }
+    let low = &mut buf[..ext.len()];
+    low.copy_from_slice(ext);
+    low.make_ascii_lowercase();
+    match std::str::from_utf8(low).unwrap_or("") {
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff" | "heic" | "psd" | "raw" => 1,
         "txt" | "md" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "rtf" | "odt" | "csv" | "epub" | "log" => 2,
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "hpp" | "cs" | "java" | "go" | "rb" | "php" | "html" | "css" | "json" | "toml"

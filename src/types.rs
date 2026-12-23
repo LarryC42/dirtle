@@ -45,7 +45,11 @@ pub fn group(files: impl IntoIterator<Item = (PathBuf, u64, u64, u64)>) -> Vec<T
     let mut map: HashMap<String, TypeGroup> = HashMap::new();
     for (path, size, modified, created) in files {
         let ext = ext_of(&path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
-        let g = map.entry(ext.clone()).or_insert_with(|| TypeGroup { ext, bytes: 0, files: Vec::new() });
+        // Nearly every file's extension has been seen already: only a new one is copied.
+        if !map.contains_key(&ext) {
+            map.insert(ext.clone(), TypeGroup { ext: ext.clone(), bytes: 0, files: Vec::new() });
+        }
+        let g = map.get_mut(&ext).expect("just put there");
         g.bytes += size;
         g.files.push(Arc::new(TypeFile { path, size, modified, created }));
     }
@@ -215,9 +219,17 @@ impl Types {
             return;
         }
         self.store.forget(&gone);
+        // A file went if it, or a folder above it, is one of the deleted paths. Deleted items
+        // nearly always share a folder, and then one cheap test rules out every file elsewhere.
+        let set: std::collections::HashSet<&std::path::Path> = gone.iter().map(|p| p.as_path()).collect();
+        let shared = gone[0].parent().filter(|par| gone.iter().all(|g| g.parent() == Some(*par)));
+        let went = |p: &std::path::Path| shared.is_none_or(|par| p.starts_with(par)) && p.ancestors().any(|a| set.contains(a));
         for g in &mut self.all {
-            g.files.retain(|f| !gone.iter().any(|d| f.path.starts_with(d)));
-            g.bytes = g.files.iter().map(|f| f.size).sum();
+            let before = g.files.len();
+            g.files.retain(|f| !went(&f.path));
+            if g.files.len() != before {
+                g.bytes = g.files.iter().map(|f| f.size).sum();
+            }
         }
         self.all.retain(|g| !g.files.is_empty());
         self.all.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.ext.cmp(&b.ext)));

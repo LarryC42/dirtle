@@ -621,6 +621,22 @@ fn usage_color(used: f32) -> egui::Color32 {
     }
 }
 
+/// A drive's space, asked for at most every two seconds. The drive list is drawn on every
+/// frame, and the question can take a long time on a drive that is not answering.
+fn drive_space(root: &Path) -> Option<explorer::DriveSpace> {
+    type Seen = std::collections::HashMap<PathBuf, (Instant, Option<explorer::DriveSpace>)>;
+    static SEEN: std::sync::LazyLock<Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+    let mut seen = SEEN.lock().unwrap();
+    match seen.get(root) {
+        Some((at, space)) if at.elapsed() < Duration::from_secs(2) => *space,
+        _ => {
+            let space = explorer::drive_space(root);
+            seen.insert(root.to_path_buf(), (Instant::now(), space));
+            space
+        }
+    }
+}
+
 /// This PC: one card per drive, with a bar for how full it is and its size and free space.
 fn draw_drives(ui: &mut egui::Ui, t: &explorer::Tab, out: &mut Vec<Action>, mods: Modifiers) {
     if t.view.is_empty() {
@@ -630,7 +646,7 @@ fn draw_drives(ui: &mut egui::Ui, t: &explorer::Tab, out: &mut Vec<Action>, mods
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for (vi, &ei) in t.view.iter().enumerate() {
             let e = &t.entries[ei];
-            let space = explorer::drive_space(&e.path);
+            let space = drive_space(&e.path);
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::click());
             drop_zone(ui.ctx(), rect, Zone::Dir(e.path.clone()));
             if ui.is_rect_visible(rect) {
@@ -1546,7 +1562,7 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
             // Waiting for the drive's list of files: being read from disk, or made by a scan.
             match ty.scan() {
                 Some(scan) if !scan.loading => {
-                    let used = explorer::drive_space(&scan.drive).map(|s| s.total.saturating_sub(s.free)).filter(|u| *u > 0);
+                    let used = drive_space(&scan.drive).map(|s| s.total.saturating_sub(s.free)).filter(|u| *u > 0);
                     let part = used.map(|u| (scan.bytes as f32 / u as f32).min(0.99));
                     blocks::spinner(ui, part, &format!("Listing every file on {}", scan.drive.display()), &format!("{} files · {} so far. This is done once; after that every folder is instant.", scan.files, fmt_size(scan.bytes)));
                 }
@@ -1683,7 +1699,7 @@ let narrowed = if ty.filter.trim().is_empty() { String::new() } else { format!("
 
         let Some(g) = picked else { return };
         ui.add_space(4.0);
-        let chosen_bytes: u64 = g.files.iter().filter(|f| self.type_sel.contains(&f.path)).map(|f| f.size).sum();
+        let chosen_bytes: u64 = if self.type_sel.is_empty() { 0 } else { g.files.iter().filter(|f| self.type_sel.contains(&f.path)).map(|f| f.size).sum() };
         ui.horizontal(|ui| {
             ui.label(RichText::new(g.label()).size(16.0).strong().color(theme::TEXT_STRONG));
             ui.weak(format!("{} files · {}", g.files.len(), fmt_size(g.bytes)));
@@ -2218,7 +2234,6 @@ impl eframe::App for Gui {
             self.nav_keys(&ctx, &all, &visible, &mut menu);
         }
         let ex: &Explorer = &guard;
-        let busy = ex.is_busy();
 
         kit_shell::titlebar::resize_grip(ui.ctx());
 
@@ -2760,7 +2775,15 @@ impl eframe::App for Gui {
             // In the by-type view, Delete means the files chosen in its list, never the hidden folder
             // selection. On the ring of files it means the file at the front, and asks first.
             let on_ring = self.types_look == TypesLook::Files;
-            let chosen: Vec<PathBuf> = if on_ring { agreed.clone().unwrap_or_default() } else { self.type_sel.iter().cloned().collect() };
+            // The chosen files are copied out only when something is about to delete them.
+            let deleting = actions.iter().any(|a| matches!(a, Action::Delete(_)));
+            let chosen: Vec<PathBuf> = if on_ring {
+                agreed.clone().unwrap_or_default()
+            } else if deleting {
+                self.type_sel.iter().cloned().collect()
+            } else {
+                Vec::new()
+            };
             let mut ask = false;
             actions.retain_mut(|a| match a {
                 Action::Delete(paths) if on_ring => {
@@ -2802,9 +2825,12 @@ impl eframe::App for Gui {
                 self.toast = Some((e, true, Instant::now()));
             }
         }
+        // Asked after the actions have run, so what they started is seen at once: a folder
+        // being read is looked at every frame, sizes being measured ten times a second.
+        let (loading, measuring) = (guard.loads_busy(), guard.analyzing() > 0);
         drop(guard);
 
-        ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 400 }));
+        ctx.request_repaint_after(Duration::from_millis(if loading { 16 } else if measuring { 100 } else { 400 }));
     }
 }
 
