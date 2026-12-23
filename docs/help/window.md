@@ -24,7 +24,7 @@ Dirtle draws its own title bar, so every command is one click away. The tabs lin
 
 - **Drag** the empty part of the title bar to move the window.
 - **Double-click** it to maximise or restore.
-- **Drag the bottom-right corner** to resize.
+- **Drag any edge or corner** of the window to resize it.
 
 ## The status bar
 

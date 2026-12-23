@@ -116,11 +116,13 @@ pub struct State {
     rim: usize,
     /// The tab's focused item the tree last turned to face.
     front: Option<PathBuf>,
+    /// Wheel movement not yet enough for a whole step.
+    wheel: f32,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0, front: None }
+        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0, front: None, wheel: 0.0 }
     }
 }
 
@@ -265,8 +267,8 @@ pub fn show(
         ctx.animate_value_with_time(id.with("spin"), 1.4, 0.0);
     }
     if resp.hovered() {
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        st.zoom = (st.zoom * (wheel * 0.0025).exp() * ui.input(|i| i.zoom_delta())).clamp(0.5, 5.0);
+        // Ctrl and the wheel (or a pinch) zoom. The wheel alone turns the tree, further down.
+        st.zoom = (st.zoom * ui.input(|i| i.zoom_delta())).clamp(0.5, 5.0);
     }
     let spin = ctx.animate_value_with_time(id.with("spin"), st.spin, if st.turning { 0.0 } else { 0.7 });
 
@@ -293,6 +295,24 @@ pub fn show(
                 st.spin = nearest_turn(st.spin, -(i as f32) * TAU / n as f32);
             }
         }
+    }
+    // The wheel turns the tree a card for each notch: up for the card above, down for the one below.
+    if resp.hovered() && !kids.is_empty() {
+        const NOTCH: f32 = 36.0;
+        let (roll, zooming) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.ctrl || i.modifiers.command));
+        if !zooming {
+            st.wheel += roll;
+        }
+        let steps = (st.wheel / NOTCH).trunc();
+        if steps != 0.0 {
+            st.wheel -= steps * NOTCH;
+            let at = front.and_then(|f| kids.iter().position(|k| k.path == f));
+            if let Some(i) = step_card(at, -(steps as isize), kids.len()) {
+                out.push(Action::Select { paths: vec![kids[i].path.clone()], toggle: false });
+            }
+        }
+    } else {
+        st.wheel = 0.0;
     }
     // Inner cones are as wide as their neighbours on the rim allow.
     let r2 = (R1 * (TAU / 2.0 / n as f32).sin() * 1.5).clamp(0.22, 0.6);
@@ -430,8 +450,9 @@ pub fn show(
 
     // The nearest card under the pointer is the last one drawn there.
     let hovered = pointer.and_then(|p| cards.iter().rev().find(|(r, _, _)| r.contains(p)));
-    let pressed_card = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| cards.iter().any(|(r, _, _)| r.contains(p)));
-    if resp.drag_started_by(egui::PointerButton::Primary) && !pressed_card {
+    // A drag turns the tree wherever it starts, on a card or between them: the cards cover
+    // most of the tree, and a click on one is still a click.
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         st.turning = true;
         st.spin = spin;
     }

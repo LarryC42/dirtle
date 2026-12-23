@@ -621,6 +621,50 @@ fn usage_color(used: f32) -> egui::Color32 {
     }
 }
 
+/// The window has no frame of its own, so its edges and corners are made draggable here:
+/// a thin band along each side, and a larger square at each corner.
+fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    let (maximised, fullscreen) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
+    if maximised || fullscreen {
+        return;
+    }
+    const EDGE: f32 = 5.0;
+    const CORNER: f32 = 14.0;
+    let r = ctx.content_rect();
+    let (x0, x1, x2, x3) = (r.left(), r.left() + CORNER, r.right() - CORNER, r.right());
+    let (y0, y1, y2, y3) = (r.top(), r.top() + CORNER, r.bottom() - CORNER, r.bottom());
+    let band = |ax: f32, ay: f32, bx: f32, by: f32| egui::Rect::from_min_max(egui::pos2(ax, ay), egui::pos2(bx, by));
+    // Corners last, so they lie over the ends of the sides.
+    let grips = [
+        ("n", band(x1, y0, x2, y0 + EDGE), D::North, C::ResizeVertical),
+        ("s", band(x1, y3 - EDGE, x2, y3), D::South, C::ResizeVertical),
+        ("w", band(x0, y1, x0 + EDGE, y2), D::West, C::ResizeHorizontal),
+        ("e", band(x3 - EDGE, y1, x3, y2), D::East, C::ResizeHorizontal),
+        ("nw", band(x0, y0, x1, y0 + EDGE), D::NorthWest, C::ResizeNwSe),
+        ("nw2", band(x0, y0, x0 + EDGE, y1), D::NorthWest, C::ResizeNwSe),
+        ("ne", band(x2, y0, x3, y0 + EDGE), D::NorthEast, C::ResizeNeSw),
+        ("ne2", band(x3 - EDGE, y0, x3, y1), D::NorthEast, C::ResizeNeSw),
+        ("sw", band(x0, y3 - EDGE, x1, y3), D::SouthWest, C::ResizeNeSw),
+        ("sw2", band(x0, y2, x0 + EDGE, y3), D::SouthWest, C::ResizeNeSw),
+        ("se", band(x2, y2, x3, y3), D::SouthEast, C::ResizeNwSe),
+    ];
+    for (name, rect, direction, cursor) in grips {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            continue;
+        }
+        egui::Area::new(egui::Id::unique(("dirtle resize", name))).fixed_pos(rect.min).order(egui::Order::Foreground).show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(rect.size(), egui::Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(cursor);
+            }
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+            }
+        });
+    }
+}
+
 /// A drive's space, asked for at most every two seconds. The drive list is drawn on every
 /// frame, and the question can take a long time on a drive that is not answering.
 fn drive_space(root: &Path) -> Option<explorer::DriveSpace> {
@@ -2236,6 +2280,7 @@ impl eframe::App for Gui {
         let ex: &Explorer = &guard;
 
         kit_shell::titlebar::resize_grip(ui.ctx());
+        resize_edges(ui.ctx());
 
         // --- Title bar: the commands, then the window controls. The empty middle drags the window.
         egui::Panel::top("titlebar").frame(theme::chrome_frame()).show(ui, |ui| {
@@ -2554,7 +2599,7 @@ impl eframe::App for Gui {
             if ex.view == ViewMode::Cone {
                 ui.horizontal(|ui| {
                     ui.strong("Cone tree");
-                    ui.add(egui::Label::new(RichText::new("Up and Down turn the tree; Enter opens the card at the front. Click a card to bring it there. Scroll to zoom.").weak()).truncate());
+                    ui.add(egui::Label::new(RichText::new("The wheel, Up and Down turn the tree, and so does dragging it. Enter opens the card at the front. Ctrl+wheel zooms.").weak()).truncate());
                 });
                 let sizes = ex.sizes.lock().unwrap();
                 let thumbs = &mut self.thumbs;
