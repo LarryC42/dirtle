@@ -90,8 +90,10 @@ A 3D tree in the style of the cone trees shown by Xerox PARC in 1991. The folder
 | Go into the folder at the front, or open the file there | **Enter** |
 | Bring a card to the front | Click it. The tree turns. |
 | Go into a folder, or open a file | Double-click the card |
+| Go up to the folder above | **Esc**, or double-click the folder's own card at the left. **Backspace** and **Alt+Up** work too. |
 | Turn the tree by hand | Drag up or down anywhere on the tree. When you let go, the nearest card settles at the front. |
 | Zoom | Hold **Ctrl** and roll the mouse wheel |
+| Change how quickly the tree turns | Drag the number of seconds beside the view's name. It is how long the tree takes to catch up once you stop. |
 
 The card at the front of the first ring is the selected item. It is dark blue with a white outline, and the preview pane describes it. When you arrive in a folder, the first card is at the front.
 

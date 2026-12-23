@@ -2262,6 +2262,21 @@ impl eframe::App for Gui {
             keys(&ctx, &guard, &mut self.prompt, &mut self.filter_edit, &mut scroll, !self.nav_focused, grid_cols)
         };
         self.scroll_to_focus = scroll;
+        // In the cone tree, where there is no ".." row, Esc goes up to the folder above. Anything
+        // else that wants the key (a dialog, the dial, a drag, a filter with text) has it first.
+        if !overlay
+            && matches!(self.prompt, Prompt::None)
+            && self.radial.is_none()
+            && self.drag.is_none()
+            && self.drop_menu.is_none()
+            && !self.nav_focused
+            && guard.view == ViewMode::Cone
+            && self.filter_edit.is_empty()
+            && guard.active_tab().cur().is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            actions.push(Action::Up);
+        }
         let mut menu: Vec<Action> = Vec::new();
         // F6, F7 and F8: every file below the folder, by type, by size and by date.
         if !overlay && matches!(self.prompt, Prompt::None) {
@@ -2599,7 +2614,10 @@ impl eframe::App for Gui {
             if ex.view == ViewMode::Cone {
                 ui.horizontal(|ui| {
                     ui.strong("Cone tree");
-                    ui.add(egui::Label::new(RichText::new("The wheel, Up and Down turn the tree, and so does dragging it. Enter opens the card at the front. Ctrl+wheel zooms.").weak()).truncate());
+                    // How long the tree may go on turning after the last move. Here to be tuned by feel.
+                    ui.add(egui::DragValue::new(&mut self.cone.settle).range(0.0..=2.0).speed(0.01).fixed_decimals(2).suffix(" s"))
+                        .on_hover_text("Turning time: how long the tree takes to catch up after the mouse stops. Drag to change it.");
+                    ui.add(egui::Label::new(RichText::new("The wheel, Up and Down turn the tree, and so does dragging it. Enter goes in, Esc goes up. Ctrl+wheel zooms.").weak()).truncate());
                 });
                 let sizes = ex.sizes.lock().unwrap();
                 let thumbs = &mut self.thumbs;

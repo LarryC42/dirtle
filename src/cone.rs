@@ -118,11 +118,32 @@ pub struct State {
     front: Option<PathBuf>,
     /// Wheel movement not yet enough for a whole step.
     wheel: f32,
+    /// Where the main cone is drawn now, on its way to `spin`.
+    shown: f32,
+    /// The `spin` the cone was last sent towards, and when it is due there.
+    aim: f32,
+    due: f64,
+    /// How long after the last move the tree may still be turning, in seconds. However far
+    /// behind it is, it arrives in this time, so it turns faster the further it has to go.
+    pub settle: f32,
+}
+
+/// The turning time the tree starts with.
+pub const SETTLE: f32 = 0.25;
+
+/// One frame of a turn that must be over in `left` seconds: how much of the way still to go
+/// is covered in `dt` seconds. Quick at first, gentle at the end, and all of it by the time.
+pub fn catch_up(dt: f32, left: f32) -> f32 {
+    if left <= dt || left <= 0.0 {
+        return 1.0;
+    }
+    let f = dt / left;
+    1.0 - (1.0 - f) * (1.0 - f)
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0, front: None, wheel: 0.0 }
+        Self { key: None, spin: 0.0, sub: HashMap::new(), zoom: 1.0, turning: false, picked: None, rim: 0, front: None, wheel: 0.0, shown: 0.0, aim: 0.0, due: 0.0, settle: SETTLE }
     }
 }
 
@@ -262,16 +283,14 @@ pub fn show(
     let id = resp.id;
     let ctx = ui.ctx().clone();
     if st.key.as_deref() != Some(tree.path.as_path()) {
-        *st = State { key: Some(tree.path.clone()), ..Default::default() };
-        // A new tree swings into place.
-        ctx.animate_value_with_time(id.with("spin"), 1.4, 0.0);
+        // A new tree swings into place, a little more slowly than it turns.
+        let due = ui.input(|i| i.time) + 0.7;
+        *st = State { key: Some(tree.path.clone()), settle: st.settle, shown: 1.4, due, ..Default::default() };
     }
     if resp.hovered() {
         // Ctrl and the wheel (or a pinch) zoom. The wheel alone turns the tree, further down.
         st.zoom = (st.zoom * ui.input(|i| i.zoom_delta())).clamp(0.5, 5.0);
     }
-    let spin = ctx.animate_value_with_time(id.with("spin"), st.spin, if st.turning { 0.0 } else { 0.7 });
-
     // The main rim holds what the list holds, as far as there is room.
     let by_path: HashMap<&Path, &Node> = tree.kids.iter().map(|k| (k.path.as_path(), k)).collect();
     let matching: Vec<&Node> = shown.iter().filter_map(|p| by_path.get(p).copied()).collect();
@@ -296,6 +315,21 @@ pub fn show(
             }
         }
     }
+    // Where the tree is drawn: on its way to where it was last sent. Each new move gives it
+    // the settling time again from wherever it has got to, so it never falls further behind.
+    let (time, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
+    if st.spin != st.aim {
+        st.aim = st.spin;
+        st.due = time + st.settle.max(0.0) as f64;
+    }
+    if st.turning {
+        st.shown = st.spin;
+    } else if st.shown != st.spin {
+        let part = catch_up(dt, (st.due - time) as f32);
+        st.shown = if part >= 1.0 { st.spin } else { st.shown + (st.spin - st.shown) * part };
+        ctx.request_repaint();
+    }
+    let spin = st.shown;
     // The wheel turns the tree a card for each notch: up for the card above, down for the one below.
     if resp.hovered() && !kids.is_empty() {
         const NOTCH: f32 = 36.0;
@@ -337,7 +371,7 @@ pub fn show(
         }
         pieces.push((at.2 + 0.03, Piece::Cone { apex: at, radius: r2 }));
         let m = kid.kids.len();
-        let turn = ctx.animate_value_with_time(id.with(("sub", i)), *st.sub.get(&i).unwrap_or(&0.0), 0.6);
+        let turn = ctx.animate_value_with_time(id.with(("sub", i)), *st.sub.get(&i).unwrap_or(&0.0), st.settle.max(0.0));
         let inner_biggest = kid.kids.iter().map(size_of).max().unwrap_or(0);
         for (j, leaf) in kid.kids.iter().enumerate() {
             let b = turn + j as f32 * TAU / m as f32;
@@ -372,6 +406,8 @@ pub fn show(
 
     let pointer = resp.hover_pos();
     let mut cards: Vec<(Rect, &Node, Place)> = Vec::new();
+    // The folder's own card, at the left: double-clicking it goes up to the folder above.
+    let mut root_card: Option<Rect> = None;
     for (_, piece) in &pieces {
         match piece {
             Piece::Cone { apex, radius } => {
@@ -435,6 +471,11 @@ pub fn show(
                 }
                 if *level > 0 {
                     cards.push((card, node, *place));
+                } else {
+                    root_card = Some(card);
+                    if hot {
+                        painter.rect_stroke(card, 3.0 * k, Stroke::new(2.0, theme::AMBER), egui::StrokeKind::Outside);
+                    }
                 }
             }
         }
@@ -469,6 +510,16 @@ pub fn show(
                 out.push(Action::Select { paths: vec![kids[i].path.clone()], toggle: false });
             }
         }
+    }
+    if hovered.is_none() && pointer.is_some_and(|p| root_card.is_some_and(|r| r.contains(p))) {
+        if resp.double_clicked() {
+            out.push(Action::Up);
+        }
+        resp.on_hover_ui_at_pointer(|ui| {
+            ui.strong(&tree.name);
+            ui.weak("The folder shown · double-click or Esc to go up");
+        });
+        return;
     }
     if let Some((_, node, place)) = hovered {
         if resp.double_clicked() {
@@ -518,6 +569,18 @@ mod tests {
         assert_eq!(step_card(Some(0), -1, 8), Some(7));
         assert_eq!(step_card(None, 1, 8), Some(0));
         assert_eq!(step_card(None, 1, 0), None);
+
+        // A turn is over by its time however it is cut into frames, and never goes back.
+        let mut left_to_go = 1.0f32;
+        let (dt, mut left) = (0.016f32, SETTLE);
+        while left > 0.0 {
+            let part = catch_up(dt, left);
+            assert!((0.0..=1.0).contains(&part));
+            left_to_go *= 1.0 - part;
+            left -= dt;
+        }
+        assert_eq!(left_to_go, 0.0, "it has arrived");
+        assert_eq!(catch_up(0.016, 0.0), 1.0);
     }
 
     #[test]
