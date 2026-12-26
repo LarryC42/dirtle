@@ -135,8 +135,16 @@ pub struct Gui {
     select_filter: bool,
     /// Set by keyboard moves so the table scrolls the focused row into view.
     scroll_to_focus: bool,
+    /// The "Share to" picker.
+    share: crate::share::Sharing,
     /// Where the right-click dial is open (screen position), if it is.
     radial: Option<egui::Pos2>,
+    /// What the dial offers, read again each time it opens.
+    menu_config: crate::menu::Config,
+    /// The window's handle, once known.
+    hwnd: isize,
+    #[cfg(windows)]
+    native: Option<Native>,
     /// Each tab's rectangle as last drawn, for hover.
     tab_rects: Vec<egui::Rect>,
     /// The app logo, for the title bar and the About box.
@@ -229,7 +237,12 @@ pub fn run(ex: Arc<Mutex<Explorer>>) -> eframe::Result {
                 select_filter: false,
                 scroll_to_focus: false,
                 last_focus: None,
+                share: Default::default(),
                 radial: None,
+                menu_config: crate::menu::load().0,
+                hwnd: 0,
+                #[cfg(windows)]
+                native: None,
                 tab_rects: Vec::new(),
                 logo,
                 hub: None,
@@ -298,11 +311,6 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
         state.cursor.set_char_range(Some(all));
         state.store(ctx, id);
     }
-}
-
-/// Files on the clipboard, as text: one path per line.
-fn clipboard_text(paths: &[PathBuf]) -> String {
-    paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the filter text is meant as a path: it has a separator or a drive.
@@ -757,13 +765,75 @@ const NAV_WIDTH: f32 = 200.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum DialCmd {
     Open,
+    OpenWith,
     OpenExternal,
+    Share,
+    RunAsAdmin,
     Cut,
     Copy,
     Paste,
+    CopyPath,
+    Shortcut,
+    Compress,
     Rename,
     Delete,
     New,
+    Properties,
+    More,
+    Customize,
+    /// The user's own entry, by its place in the menu file.
+    Custom(usize),
+}
+
+/// How a dial entry is drawn: one of ours, or the icon of the program it runs.
+#[derive(Debug, Clone)]
+enum DialIcon {
+    Built(Icon),
+    Program(egui::TextureId),
+}
+
+/// Something Windows does in a window of its own, run once the frame has let go of the explorer.
+#[cfg(windows)]
+enum Native {
+    OpenWith(PathBuf),
+    RunAsAdmin(PathBuf),
+    Properties(Vec<PathBuf>),
+    More(Vec<PathBuf>),
+}
+
+/// An icon named in the menu file.
+fn named_icon(name: &str) -> Option<Icon> {
+    Some(match name.to_lowercase().as_str() {
+        "open" => Icon::Forward,
+        "launch" => Icon::Launch,
+        "file" => Icon::File,
+        "folder" => Icon::Folder,
+        "edit" => Icon::Rename,
+        "copy" => Icon::Copy,
+        "link" => Icon::Link,
+        "info" => Icon::Info,
+        "admin" => Icon::Admin,
+        "zip" => Icon::Zip,
+        "eye" => Icon::Eye,
+        "plus" => Icon::Plus,
+        "more" => Icon::More,
+        "settings" => Icon::Customize,
+        _ => return None,
+    })
+}
+
+/// Where a program named without its folder is found, to show its icon.
+fn find_program(program: &str) -> PathBuf {
+    let p = PathBuf::from(program);
+    if p.is_absolute() {
+        return p;
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
+        .map(|d| d.join(&p))
+        .find(|f| f.is_file())
+        .unwrap_or(p)
 }
 
 /// A list row's icon: the thumbnail for an image, otherwise the file's shell icon. Both load
@@ -1456,12 +1526,19 @@ fn keys(
             out.push(Action::SelectAll);
         }
     }
-    // Ctrl+C, Ctrl+X and Ctrl+V arrive as copy, cut and paste events rather than key presses.
-    // With an empty filter they act on files. A paste is a file paste only when the clipboard
-    // still holds the paths Dirtle put there; any other text goes into the filter (a pasted path).
+    // Ctrl+C and Ctrl+X arrive as copy and cut events rather than key presses, and Ctrl+V is
+    // watched for on the window. With an empty filter they act on files. A paste is a file paste
+    // when the clipboard holds files; any other text goes into the filter (a pasted path).
+    #[cfg(windows)]
+    let paste_keys = crate::winshell::take_paste();
+    #[cfg(not(windows))]
+    let paste_keys = false;
     if filter_empty && dir_keys {
-        let ours = ex.clipboard.as_ref().map(|(_, paths)| clipboard_text(paths));
-        let (mut copy, mut cut, mut paste) = (false, false, false);
+        let files = ex.clipboard.is_some();
+        if files && paste_keys {
+            out.push(Action::Paste);
+        }
+        let (mut copy, mut cut) = (false, false);
         ctx.input_mut(|i| {
             i.events.retain(|e| match e {
                 egui::Event::Copy => {
@@ -1472,10 +1549,8 @@ fn keys(
                     cut = true;
                     false
                 }
-                egui::Event::Paste(text) if ours.as_deref() == Some(text.trim()) => {
-                    paste = true;
-                    false
-                }
+                // The paths that go with copied files are not text for the filter.
+                egui::Event::Paste(_) if files => false,
                 _ => true,
             });
         });
@@ -1485,14 +1560,201 @@ fn keys(
         if cut {
             out.push(Action::Cut(ex.targets()));
         }
-        if paste {
-            out.push(Action::Paste);
-        }
     }
     out
 }
 
 impl Gui {
+    /// Draws the right-click dial and does what is picked from it.
+    fn dial(&mut self, ctx: &egui::Context, at: egui::Pos2, ex: &explorer::Explorer, menu: &mut Vec<Action>) {
+        // In the by-type view the files are those chosen there, not the folder's selection.
+        let targets: Vec<PathBuf> = if ex.view != ViewMode::Types {
+            ex.targets()
+        } else if self.types_look == TypesLook::Files {
+            self.files.get(self.ring.at).map(|f| f.path.clone()).into_iter().collect()
+        } else {
+            self.type_sel.iter().cloned().collect()
+        };
+        let here = ex.active_tab().cur().clone();
+        let none = targets.is_empty().then(|| "Select something first".to_string());
+        let one = match targets.as_slice() {
+            [p] if p.is_file() => None,
+            _ => Some("Select one file".to_string()),
+        };
+        let runnable = one.clone().or_else(|| {
+            let ext = targets.first().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase());
+            let ok = matches!(ext.as_deref(), Some("exe" | "com" | "bat" | "cmd" | "msi" | "lnk"));
+            (!ok).then(|| "Only programs can be run".to_string())
+        });
+        // Properties of the folder itself when nothing is selected.
+        let subject: Vec<PathBuf> = if targets.is_empty() { here.iter().cloned().collect() } else { targets.clone() };
+
+        let mut items = Vec::new();
+        for id in &self.menu_config.entries {
+            let built = |icon, name: &str, cmd, why: &Option<String>| radial::Item::new(DialIcon::Built(icon), name, cmd).disabled(why.clone());
+            let item = match id.as_str() {
+                "open" => built(Icon::Forward, "Open", DialCmd::Open, &none),
+                "open_with" => built(Icon::OpenWith, "Open with", DialCmd::OpenWith, &one),
+                "open_external" => built(Icon::Launch, "Open in Explorer", DialCmd::OpenExternal, &none),
+                "share" => {
+                    let why = one.clone().or_else(|| {
+                        targets.first().and_then(|p| crate::share::kind_of(p)).is_none().then(|| "No app takes this kind of file".to_string())
+                    });
+                    built(Icon::Link, "Share to...", DialCmd::Share, &why)
+                }
+                "run_as_admin" => built(Icon::Admin, "Run as administrator", DialCmd::RunAsAdmin, &runnable),
+                "cut" => built(Icon::Cut, "Cut", DialCmd::Cut, &none),
+                "copy" => built(Icon::Copy, "Copy", DialCmd::Copy, &none),
+                "paste" => built(Icon::Paste, "Paste", DialCmd::Paste, &ex.clipboard.is_none().then(|| "Nothing to paste".to_string())),
+                "copy_path" => built(Icon::CopyPath, "Copy as path", DialCmd::CopyPath, &none),
+                "shortcut" => built(Icon::Shortcut, "Create shortcut", DialCmd::Shortcut, &none),
+                "compress" => built(Icon::Zip, "Compress to zip", DialCmd::Compress, &none),
+                "rename" => built(Icon::Rename, "Rename", DialCmd::Rename, &none),
+                "delete" => built(Icon::Trash, "Delete", DialCmd::Delete, &none),
+                "new" => built(Icon::NewItem, "New folder or file", DialCmd::New, &None),
+                "properties" => built(Icon::Properties, "Properties", DialCmd::Properties, &subject.is_empty().then(|| "Select something first".to_string())),
+                "more" => built(Icon::More, "More (Windows menu)", DialCmd::More, &none),
+                crate::menu::CUSTOMIZE => built(Icon::Customize, "Customize this menu", DialCmd::Customize, &None),
+                other => {
+                    let Some(i) = self.menu_config.custom.iter().position(|c| c.id == other) else { continue };
+                    let c = &self.menu_config.custom[i];
+                    if !c.suits(&targets) {
+                        continue;
+                    }
+                    let icon = match c.icon.as_deref().and_then(named_icon) {
+                        Some(icon) => DialIcon::Built(icon),
+                        None => self.thumbs.icon(&find_program(&c.program), false).map_or(DialIcon::Built(Icon::Launch), |t| DialIcon::Program(t.id())),
+                    };
+                    let why = if c.needs_target() { none.clone() } else { None };
+                    radial::Item::new(icon, c.name.clone(), DialCmd::Custom(i)).disabled(why)
+                }
+            };
+            items.push(item);
+        }
+
+        let picked = radial::show(ctx, at, None, items, Vec::new(), Vec::new(), |p, icon, r, c| {
+            // The dial hands a dim colour to a choice that cannot be used now.
+            let usable = c.r() as u16 + c.g() as u16 + c.b() as u16 > 560;
+            match icon {
+                DialIcon::Built(icon) => draw_icon(p, r, *icon, c, usable),
+                DialIcon::Program(tex) => {
+                    p.image(*tex, r.shrink(1.0), full_uv(), if usable { egui::Color32::WHITE } else { egui::Color32::from_white_alpha(70) });
+                }
+            }
+        });
+        let cmd = match picked {
+            Some(Outcome::Picked(cmd)) => cmd,
+            Some(Outcome::Close) => {
+                self.radial = None;
+                return;
+            }
+            None => return,
+        };
+        self.radial = None;
+        let first = targets.first().cloned();
+        match cmd {
+            DialCmd::Open => menu.extend(first.map(Action::Open)),
+            DialCmd::OpenExternal => menu.extend(first.map(Action::OpenExternal)),
+            DialCmd::Share => {
+                if let Some(path) = first {
+                    self.share.open(path);
+                }
+            }
+            DialCmd::Cut => menu.push(Action::Cut(targets)),
+            DialCmd::Copy => menu.push(Action::Copy(targets)),
+            DialCmd::Paste => menu.push(Action::Paste),
+            DialCmd::Delete => menu.push(Action::Delete(targets)),
+            DialCmd::Shortcut => menu.push(Action::CreateShortcut(targets)),
+            DialCmd::Compress => menu.push(Action::Compress(targets)),
+            DialCmd::CopyPath => {
+                // Quoted, as Explorer gives them.
+                let text: Vec<String> = targets.iter().map(|p| format!("\"{}\"", p.display())).collect();
+                ctx.copy_text(text.join("\r\n"));
+            }
+            DialCmd::Rename => {
+                let t = ex.active_tab();
+                if let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei])
+                    && !e.is_parent
+                {
+                    self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
+                }
+            }
+            DialCmd::New => self.prompt = Prompt::NewItem { is_dir: true, name: "New folder".into() },
+            #[cfg(windows)]
+            DialCmd::OpenWith => self.native = first.map(Native::OpenWith),
+            #[cfg(windows)]
+            DialCmd::RunAsAdmin => self.native = first.map(Native::RunAsAdmin),
+            #[cfg(windows)]
+            DialCmd::Properties => self.native = Some(Native::Properties(subject)),
+            #[cfg(windows)]
+            DialCmd::More => self.native = Some(Native::More(targets)),
+            #[cfg(not(windows))]
+            DialCmd::OpenWith | DialCmd::RunAsAdmin | DialCmd::Properties | DialCmd::More => {}
+            DialCmd::Customize => {
+                let opened = crate::menu::ensure_file().and_then(|f| std::process::Command::new("notepad").arg(f).spawn().map_err(|e| e.to_string()));
+                if let Err(e) = opened {
+                    self.toast = Some((e, true, Instant::now()));
+                }
+            }
+            DialCmd::Custom(i) => {
+                let Some(c) = self.menu_config.custom.get(i) else { return };
+                let dir = here.or_else(|| first.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)).unwrap_or_default();
+                let mut run = std::process::Command::new(&c.program);
+                run.args(c.expand(&targets, &dir));
+                if dir.is_dir() {
+                    run.current_dir(&dir);
+                }
+                if let Err(e) = run.spawn() {
+                    self.toast = Some((format!("{}: {e}", c.name), true, Instant::now()));
+                }
+            }
+        }
+    }
+
+    /// What MCP asks of the window: the dial opened, and pictures of the window.
+    fn serve_mcp(&mut self, ctx: &egui::Context) {
+        let shared = self.ex.clone();
+        let mut ex = shared.lock().unwrap();
+        ex.has_window = true;
+        if std::mem::take(&mut ex.want_dial) {
+            let (config, problem) = crate::menu::load();
+            self.menu_config = config;
+            self.toast = problem.map(|p| (p, true, Instant::now()));
+            self.radial = Some(ctx.content_rect().center());
+            ctx.request_repaint();
+        }
+        let Some(file) = ex.want_shot.take() else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+            let [w, h] = image.resolution();
+            let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
+            // Written aside and renamed, so a file that is there is complete.
+            let part = file.with_extension("part.png");
+            if image::save_buffer(&part, &bytes, w as u32, h as u32, image::ColorType::Rgba8).is_ok() {
+                let _ = std::fs::rename(&part, &file);
+            }
+        })));
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn run_native(&mut self, what: Native) {
+        use crate::winshell;
+        let result = match what {
+            Native::OpenWith(p) => winshell::open_with(self.hwnd, &p),
+            Native::RunAsAdmin(p) => winshell::run_as_admin(self.hwnd, &p),
+            Native::Properties(p) => winshell::properties(self.hwnd, &p),
+            Native::More(p) => winshell::native_menu(self.hwnd, &p).map(|picked| {
+                // Whatever was picked may have changed the folder.
+                if picked {
+                    let _ = self.ex.lock().unwrap().apply(Action::Refresh);
+                }
+            }),
+        };
+        if let Err(e) = result {
+            self.toast = Some((e, true, Instant::now()));
+        }
+    }
+
     /// The by-type view: a city with one tower per extension, and under it the files of the
     /// extension picked, which can be chosen and deleted.
     /// Which of the three whole-folder views the settings amount to.
@@ -2149,6 +2411,9 @@ impl eframe::App for Gui {
                 && let RawWindowHandle::Win32(w) = handle.as_raw()
             {
                 self.hub = dnd::register(w.hwnd.get(), ctx.clone()).ok();
+                self.hwnd = w.hwnd.get();
+                #[cfg(windows)]
+                crate::winshell::watch_paste(self.hwnd);
             }
         }
         ctx.data_mut(|d| d.remove_temp::<Vec<(egui::Rect, Zone)>>(zones_id()));
@@ -2185,7 +2450,7 @@ impl eframe::App for Gui {
                 self.help.open = false;
             }
         }
-        let overlay = self.help.open || self.about;
+        let overlay = self.help.open || self.about || self.share.is_open();
         if self.about {
             // Nothing in the About box takes text, so typing must not reach the filter behind it.
             ctx.memory_mut(|m| {
@@ -2574,6 +2839,11 @@ impl eframe::App for Gui {
                 && ui.max_rect().contains(pos)
             {
                 self.radial = Some(pos);
+                let (config, problem) = crate::menu::load();
+                self.menu_config = config;
+                if let Some(p) = problem {
+                    self.toast = Some((p, true, Instant::now()));
+                }
             }
             if let Some(err) = &t.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
@@ -2777,50 +3047,13 @@ impl eframe::App for Gui {
             }
         }
         self.help.show(&ctx);
+        if let Some((message, is_error)) = self.share.show(&ctx) {
+            self.toast = Some((message, is_error, Instant::now()));
+        }
 
-        // The right-click dial. Its picks do what the matching toolbar button does.
+        // The right-click dial.
         if let Some(at) = self.radial {
-            let no_target = if ex.targets().is_empty() { Some("Select something first".to_string()) } else { None };
-            let items = vec![
-                radial::Item::new(Icon::Forward, "Open", DialCmd::Open).disabled(no_target.clone()),
-                radial::Item::new(Icon::Launch, "Open in Explorer", DialCmd::OpenExternal).disabled(no_target.clone()),
-                radial::Item::new(Icon::Cut, "Cut", DialCmd::Cut).disabled(no_target.clone()),
-                radial::Item::new(Icon::Copy, "Copy", DialCmd::Copy).disabled(no_target.clone()),
-                radial::Item::new(Icon::Paste, "Paste", DialCmd::Paste)
-                    .disabled(ex.clipboard.is_none().then(|| "Nothing to paste".to_string())),
-                radial::Item::new(Icon::Rename, "Rename", DialCmd::Rename).disabled(no_target.clone()),
-                radial::Item::new(Icon::Trash, "Delete", DialCmd::Delete).disabled(no_target.clone()),
-                radial::Item::new(Icon::NewItem, "New folder or file", DialCmd::New),
-            ];
-            match radial::show(&ctx, at, None, items, Vec::new(), Vec::new(), |p, icon, r, c| {
-                // The dial hands a dim colour to a choice that cannot be used now.
-                let usable = c.r() as u16 + c.g() as u16 + c.b() as u16 > 560;
-                draw_icon(p, r, *icon, c, usable)
-            }) {
-                Some(Outcome::Picked(cmd)) => {
-                    self.radial = None;
-                    let t = ex.active_tab();
-                    let first = ex.targets().into_iter().next();
-                    match cmd {
-                        DialCmd::Open => menu.extend(first.map(Action::Open)),
-                        DialCmd::OpenExternal => menu.extend(first.map(Action::OpenExternal)),
-                        DialCmd::Cut => menu.push(Action::Cut(ex.targets())),
-                        DialCmd::Copy => menu.push(Action::Copy(ex.targets())),
-                        DialCmd::Paste => menu.push(Action::Paste),
-                        DialCmd::Delete => menu.push(Action::Delete(ex.targets())),
-                        DialCmd::Rename => {
-                            if let Some(e) = t.focus.and_then(|vi| t.view.get(vi)).map(|&ei| &t.entries[ei])
-                                && !e.is_parent
-                            {
-                                self.prompt = Prompt::Rename(e.path.clone(), e.name.clone());
-                            }
-                        }
-                        DialCmd::New => self.prompt = Prompt::NewItem { is_dir: true, name: "New folder".into() },
-                    }
-                }
-                Some(Outcome::Close) => self.radial = None,
-                None => {}
-            }
+            self.dial(&ctx, at, ex, &mut menu);
         }
 
         // Dialogs and actions run after drawing, while the lock is still held.
@@ -2877,21 +3110,24 @@ impl eframe::App for Gui {
             }
         }
         for a in actions {
-            // Copied and cut files also go to the Windows clipboard, as their paths. That text
-            // is how a later Ctrl+V knows the clipboard still holds files.
-            if let Action::Copy(paths) | Action::Cut(paths) = &a
-                && !paths.is_empty()
-            {
-                ctx.copy_text(clipboard_text(paths));
-            }
             if let Err(e) = guard.apply(a) {
                 self.toast = Some((e, true, Instant::now()));
             }
+        }
+        if let Some(e) = guard.job_error.take() {
+            self.toast = Some((e, true, Instant::now()));
         }
         // Asked after the actions have run, so what they started is seen at once: a folder
         // being read is looked at every frame, sizes being measured ten times a second.
         let (loading, measuring) = (guard.loads_busy(), guard.analyzing() > 0);
         drop(guard);
+
+        self.serve_mcp(&ctx);
+
+        #[cfg(windows)]
+        if let Some(n) = self.native.take() {
+            self.run_native(n);
+        }
 
         ctx.request_repaint_after(Duration::from_millis(if loading { 16 } else if measuring { 100 } else { 400 }));
     }

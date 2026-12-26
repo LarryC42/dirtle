@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "filemanager": {
-      "command": "C:\\prj\\filemanager\\target\\debug\\filemanager.exe",
+      "command": "C:\\prj\\dirtle\\target\\debug\\dirtle.exe",
       "args": ["--mcp"]
     }
   }

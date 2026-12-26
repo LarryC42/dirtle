@@ -157,6 +157,38 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
     match name {
         // ---- inspection
         "get_state" => snapshot(ex),
+        "show_menu" => {
+            let mut e = ex.lock().unwrap();
+            if !e.has_window {
+                return Err("there is no window; start with --mcp --show".into());
+            }
+            e.want_dial = true;
+            Ok(json!({"opened": true}))
+        }
+        "screenshot" => {
+            let file = PathBuf::from(str_arg(a, "path")?);
+            // Only a picture taken now will do, so an old one goes first.
+            if file.extension().is_none_or(|x| !x.eq_ignore_ascii_case("png")) {
+                return Err("the path must end in .png".into());
+            }
+            let _ = std::fs::remove_file(&file);
+            {
+                let mut e = ex.lock().unwrap();
+                if !e.has_window {
+                    return Err("there is no window; start with --mcp --show".into());
+                }
+                e.want_shot = Some(file.clone());
+            }
+            let started = std::time::Instant::now();
+            while !file.exists() {
+                if started.elapsed() > Duration::from_secs(10) {
+                    ex.lock().unwrap().want_shot = None;
+                    return Err("no picture was written; the window may be minimised".into());
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Ok(json!({"path": file.display().to_string()}))
+        }
         "wait_idle" => {
             let ms = a.get("timeout_ms").and_then(Value::as_u64).unwrap_or(10_000);
             let idle = wait_idle(ex, Duration::from_millis(ms), true);
@@ -285,6 +317,8 @@ fn dispatch(ex: &Ex, name: &str, a: &Value) -> Result<Value, String> {
             Action::NewShortcut { dir: PathBuf::from(str_arg(a, "dir")?), name: opt_str(a, "name").unwrap_or_default(), url: str_arg(a, "url")? },
         ),
         "delete" => act(ex, Action::Delete(paths_or_targets(ex, a, "paths")?)),
+        "create_shortcut" => act(ex, Action::CreateShortcut(paths_or_targets(ex, a, "paths")?)),
+        "compress" => act(ex, Action::Compress(paths_or_targets(ex, a, "paths")?)),
 
         // ---- sizes and treemap
         "analyze_sizes" => {
@@ -351,6 +385,8 @@ fn arr(desc: &str) -> Value {
 fn tool_defs() -> Vec<Value> {
     vec![
         tool("get_state", "Full explorer state: tabs, current folder items, selection, view, clipboard.", json!({}), &[]),
+        tool("show_menu", "Open the right-click dial in the middle of the window (needs --show).", json!({}), &[]),
+        tool("screenshot", "Save a PNG of the window to a file (needs --show).", json!({"path": s("png file to write")}), &["path"]),
         tool("wait_idle", "Wait until loading and size analysis finish, then return the state.",
             json!({"timeout_ms": n("max wait in ms (default 10000)")}), &[]),
         tool("list_dir", "List a folder directly, without changing any tab.", json!({"path": s("folder path")}), &["path"]),
@@ -393,6 +429,9 @@ fn tool_defs() -> Vec<Value> {
         tool("new_shortcut", "Create an internet shortcut (.url) in a folder, as dropping a link from a browser does.",
             json!({"dir": s("folder"), "url": s("address"), "name": s("optional title")}), &["dir", "url"]),
         tool("delete", "Move items to the Recycle Bin (default: the selection).", json!({"paths": arr("paths")}), &[]),
+
+        tool("create_shortcut", "Make a Windows shortcut beside each item (default: the selection).", json!({"paths": arr("paths")}), &[]),
+        tool("compress", "Zip items into a new archive beside the first (default: the selection). Runs in the background; use wait_idle.", json!({"paths": arr("paths")}), &[]),
 
         tool("analyze_sizes", "Measure sizes of the subfolders of the current folder.", json!({"wait": b("wait until measured")}), &[]),
         tool("treemap_drill", "Drill the treemap into a folder.", json!({"path": s("folder path")}), &["path"]),

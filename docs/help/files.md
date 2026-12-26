@@ -38,6 +38,8 @@ Select an item and press **F2**. Type the new name and press **Enter**. Press **
 | Copy | **Ctrl+C** |
 | Paste into the current folder | **Ctrl+V** |
 
+Cut and copied files go to the Windows clipboard, so you can paste them in File Explorer, and paste in Dirtle what you copied there.
+
 These keys act on files when the filter is empty. If the filter has text, press **Esc** first, or use the title bar buttons or the right-click dial.
 
 - The status bar shows whether the clipboard holds a cut or a copy.
@@ -92,7 +94,24 @@ Deleted items go to the **Recycle Bin**, so you can restore them from there.
 
 Right-click anywhere in the list to open a circular menu at the pointer. Right-clicking an item selects it first.
 
-The dial offers: **Open**, **Open in Explorer**, **Cut**, **Copy**, **Paste**, **Rename**, **Delete** and **New folder or file**.
+The dial offers:
+
+| Entry | What it does |
+|---|---|
+| **Open** | Opens the folder or file |
+| **Edit in Notepad** | Shown for text files |
+| **Open with** | Windows asks which app to use. One file only |
+| **Open in Explorer** | Shows the item in Windows Explorer |
+| **Share to...** | Sends one picture, text, table, document, model, sound or video file to another of your apps |
+| **Run as administrator** | Programs and scripts only |
+| **Cut**, **Copy**, **Paste** | The Windows clipboard |
+| **Copy as path** | Copies the full paths, in quotes |
+| **Create shortcut** | Makes a shortcut beside each item |
+| **Compress to zip** | Zips the items into a new archive beside them |
+| **Rename**, **Delete**, **New folder or file** | As the toolbar buttons |
+| **Properties** | The Windows Properties window. With nothing selected, the folder's |
+| **More** | Explorer's own right-click menu, with Send to, Share, Print and your installed add-ons |
+| **Customize this menu** | Opens the menu file |
 
 - Hover an item to see its name under the dial.
 - Items that cannot run right now are greyed out, and the caption says why. For example, Paste is greyed when nothing has been cut or copied.
@@ -102,3 +121,33 @@ The dial offers: **Open**, **Open in Explorer**, **Cut**, **Copy**, **Paste**, *
 
 - [The filter box](filter.md)
 - [Keyboard shortcuts](shortcuts.md)
+
+## Customizing the dial
+
+Choose **Customize this menu** on the dial. It opens `%APPDATA%\filemanager\menu.json`, creating it first if needed. Save, then right-click again to see the change.
+
+- **entries** lists what the dial shows, in order. Remove a line to hide that entry.
+- **custom** holds your own entries. Add each one's **id** to **entries** to place it.
+
+| Field | Meaning |
+|---|---|
+| **id** | A short name used in **entries** |
+| **name** | Shown under the dial |
+| **program** | What to run |
+| **args** | What to give it. `{path}` is the first item, `{paths}` all of them, `{dir}` the current folder |
+| **for** | Optional. Extensions, `"file"` or `"folder"`. The entry is hidden for anything else |
+| **icon** | Optional. `edit`, `launch`, `file`, `folder`, `copy`, `link`, `info`, `admin`, `zip`, `eye`, `plus`, `more`, `open` or `settings`. Without it, the program's own icon |
+
+For example, to edit files in EditPlus (use your own path):
+
+```json
+{
+  "id": "editplus",
+  "name": "Edit in EditPlus",
+  "program": "C:\\Program Files\\EditPlus\\editplus.exe",
+  "args": ["{paths}"],
+  "for": ["file"]
+}
+```
+
+In the file, each `\` in a path is written twice.

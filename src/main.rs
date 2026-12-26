@@ -27,10 +27,12 @@ mod explorer;
 mod help;
 mod icons;
 mod index;
+mod menu;
 mod navs;
 mod rules;
 mod mcp;
 mod scan;
+mod share;
 mod shell;
 mod single;
 mod sunburst;
@@ -38,6 +40,8 @@ mod theme;
 mod thumbs;
 mod types;
 mod ui;
+#[cfg(windows)]
+mod winshell;
 
 use explorer::Explorer;
 use std::sync::{Arc, Mutex};
@@ -63,6 +67,7 @@ fn main() {
     }
 
     let ex = Arc::new(Mutex::new(Explorer::new()));
+    ex.lock().unwrap().system_clipboard = true;
     // `dirtle <folder>` opens the window at that folder.
     if let Some(dir) = folder
         && dir.is_dir()

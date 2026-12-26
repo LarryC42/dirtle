@@ -5,7 +5,7 @@
 use crate::navs::NavIcon;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Icon {
     Back,
     Forward,
@@ -42,6 +42,14 @@ pub enum Icon {
     Cancel,
     MoveHere,
     Link,
+    OpenWith,
+    Admin,
+    Properties,
+    CopyPath,
+    Shortcut,
+    Zip,
+    More,
+    Customize,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -412,6 +420,58 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32, vivid: bo
             a.ring(10.0, 10.0, 8.0, 0.9, Color32::from_white_alpha(170));
             a.p.add(egui::Shape::ellipse_stroke(a.pt(10.0, 10.0), egui::vec2(3.6, 8.0) * a.s(), Stroke::new(0.9 * a.s(), a.c(Color32::from_white_alpha(200)))));
             a.path(&[(2.4, 10.0), (17.6, 10.0)], 0.9, Color32::from_white_alpha(200));
+        }
+        Icon::OpenWith => {
+            a.rrect(2.0, 2.0, 9.0, 9.0, 1.4, SKY);
+            a.rrect(11.0, 2.0, 18.0, 9.0, 1.4, AMBER);
+            a.rrect(2.0, 11.0, 9.0, 18.0, 1.4, VIOLET);
+            a.stroke(&[(11.6, 14.5), (17.4, 14.5)], 1.8, LINE_TEAL);
+            a.stroke(&[(14.5, 11.6), (14.5, 17.4)], 1.8, LINE_TEAL);
+        }
+        Icon::Admin => {
+            // A shield in two colours.
+            a.fill(&[(10.0, 1.8), (17.4, 4.2), (16.6, 11.6), (10.0, 18.4), (3.4, 11.6), (2.6, 4.2)], SKY);
+            a.fill(&[(10.0, 1.8), (17.4, 4.2), (17.0, 9.6), (10.0, 9.6)], AMBER);
+            a.fill(&[(3.0, 9.6), (10.0, 9.6), (10.0, 18.4), (3.4, 11.6)], AMBER);
+        }
+        Icon::Properties => {
+            a.rrect(2.6, 2.4, 17.4, 17.6, 2.0, PAPER);
+            for y in [6.2, 10.0, 13.8] {
+                a.dot(6.0, y, 1.2, TEAL.1);
+                a.path(&[(8.8, y), (14.6, y)], 1.2, INK_LINE);
+            }
+        }
+        Icon::CopyPath => {
+            a.rrect(1.6, 4.4, 18.4, 15.6, 2.4, SLATE);
+            a.path(&[(7.4, 7.0), (4.8, 13.0)], 1.5, AMBER.0);
+            for x in [9.6, 12.6, 15.6] {
+                a.dot(x, 12.6, 1.0, Color32::WHITE);
+            }
+        }
+        Icon::Shortcut => {
+            a.document();
+            a.rrect(1.6, 9.8, 10.2, 18.4, 1.6, PAPER);
+            a.stroke(&[(3.6, 16.4), (7.8, 12.2)], 1.5, SKY.1);
+            a.stroke(&[(4.4, 11.8), (8.2, 11.8), (8.2, 15.6)], 1.5, SKY.1);
+        }
+        Icon::Zip => {
+            a.folder(1.8, 3.4, 18.2, 16.8);
+            for i in 0..6 {
+                let y = 4.4 + 2.0 * i as f32;
+                let x = if i % 2 == 0 { 9.0 } else { 10.4 };
+                a.flat(x, y, x + 1.6, y + 1.6, 0.2, DARK);
+            }
+        }
+        Icon::More => {
+            for x in [4.0, 10.0, 16.0] {
+                a.disc(x, 10.0, 2.2, TEAL);
+            }
+        }
+        Icon::Customize => {
+            for (y, knob) in [(5.0, 13.0), (10.0, 7.0), (15.0, 11.0)] {
+                a.path(&[(2.5, y), (17.5, y)], 1.4, STEEL.1);
+                a.disc(knob, y, 2.3, AMBER);
+            }
         }
         Icon::Minimise | Icon::Maximise | Icon::Restore => window_glyph(p, r, icon, ink),
     }

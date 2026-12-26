@@ -140,6 +140,10 @@ pub enum Action {
     Transfer { paths: Vec<PathBuf>, dest: PathBuf, mv: bool },
     /// Write an internet shortcut (.url) for `url` into `dir`: a link dropped from a browser.
     NewShortcut { dir: PathBuf, name: String, url: String },
+    /// A Windows shortcut (.lnk) beside each item.
+    CreateShortcut(Vec<PathBuf>),
+    /// Zip the items into a new archive beside the first.
+    Compress(Vec<PathBuf>),
 }
 
 /// Messages from a listing thread.
@@ -790,7 +794,21 @@ impl ViewMode {
 pub struct Explorer {
     pub tabs: Vec<Tab>,
     pub active: usize,
+    /// The files cut or copied, and whether they were cut.
     pub clipboard: Option<(bool, Vec<PathBuf>)>,
+    /// Whether `clipboard` is Windows' own, shared with other programs. Off in tests.
+    pub system_clipboard: bool,
+    clipboard_seen: u32,
+    /// Archives being written; each reports its file, or what went wrong.
+    jobs: Vec<Receiver<Result<PathBuf, String>>>,
+    /// A failure from background work, for the window to show.
+    pub job_error: Option<String>,
+    /// Set once a window is showing this state, so MCP can ask things of it.
+    pub has_window: bool,
+    /// MCP asks the window to open the right-click dial.
+    pub want_dial: bool,
+    /// MCP asks the window for a picture of itself in this file.
+    pub want_shot: Option<PathBuf>,
     pub sizes: Sizes,
     pub vis: Visibility,
     pub view: ViewMode,
@@ -825,6 +843,13 @@ impl Explorer {
             tabs: vec![Tab::new(dirs::home_dir())],
             active: 0,
             clipboard: None,
+            system_clipboard: false,
+            clipboard_seen: 0,
+            jobs: Vec::new(),
+            job_error: None,
+            has_window: false,
+            want_dial: false,
+            want_shot: None,
             sizes: Arc::new(Mutex::new(HashMap::new())),
             vis: Visibility::default(),
             view: ViewMode::List,
@@ -906,7 +931,7 @@ impl Explorer {
 
     /// True while a folder listing (tab or drill-down) is still loading.
     pub fn loads_busy(&self) -> bool {
-        self.tabs.iter().any(|t| t.loading) || self.tm_rx.is_some() || self.types.scanning || self.cone.loading
+        self.tabs.iter().any(|t| t.loading) || self.tm_rx.is_some() || self.types.scanning || self.cone.loading || !self.jobs.is_empty()
     }
 
     /// Starts sizing the given folders, cancelling any run still in progress.
@@ -953,6 +978,8 @@ impl Explorer {
 
     /// Applies finished background work. Call before reading state.
     pub fn poll(&mut self) {
+        self.sync_clipboard();
+        self.poll_jobs();
         let mut auto_measure = None;
         let mut rebuild = Vec::new();
         for (i, t) in self.tabs.iter_mut().enumerate() {
@@ -1334,6 +1361,8 @@ impl Explorer {
                 self.refresh_active();
             }
             Action::Delete(paths) => return self.delete(paths),
+            Action::CreateShortcut(paths) => return self.create_shortcuts(paths),
+            Action::Compress(paths) => return self.compress(paths),
             Action::NewFolder(name) => {
                 let dir = self.current_dir()?;
                 if !valid_name(&name) {
@@ -1409,11 +1438,89 @@ impl Explorer {
         if paths.is_empty() {
             return Err("nothing selected".into());
         }
+        #[cfg(windows)]
+        if self.system_clipboard {
+            crate::winshell::write_files(&paths, is_cut)?;
+            self.clipboard_seen = crate::winshell::clipboard_sequence();
+        }
         self.clipboard = Some((is_cut, paths));
         Ok(())
     }
 
+    /// Takes up what another program has since put on the clipboard.
+    pub fn sync_clipboard(&mut self) {
+        #[cfg(windows)]
+        if self.system_clipboard {
+            let now = crate::winshell::clipboard_sequence();
+            if now != self.clipboard_seen {
+                self.clipboard_seen = now;
+                self.clipboard = crate::winshell::read_files();
+            }
+        }
+    }
+
+    fn create_shortcuts(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
+        if paths.is_empty() {
+            return Err("nothing selected".into());
+        }
+        let mut errors = Vec::new();
+        for src in &paths {
+            let (Some(dir), Some(name)) = (src.parent(), src.file_name()) else { continue };
+            let mut file = name.to_os_string();
+            file.push(" - Shortcut.lnk");
+            let link = unique_dest(dir, &file);
+            #[cfg(windows)]
+            match crate::winshell::create_shortcut(src, &link) {
+                Ok(()) => self.active_mut().pending_select = Some(link),
+                Err(e) => errors.push(format!("{}: {e}", name.to_string_lossy())),
+            }
+        }
+        self.invalidate(&paths);
+        self.refresh_active();
+        join_errors(errors)
+    }
+
+    /// Writes the archive on a thread of its own.
+    fn compress(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
+        let first = paths.first().ok_or("nothing selected")?;
+        let dir = first.parent().ok_or("a drive cannot be compressed")?.to_path_buf();
+        let mut name = first.file_stem().ok_or("a drive cannot be compressed")?.to_os_string();
+        name.push(".zip");
+        let out = unique_dest(&dir, &name);
+        let (tx, rx) = mpsc::channel();
+        self.jobs.push(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(write_zip(&paths, &out).map(|()| out));
+        });
+        Ok(())
+    }
+
+    fn poll_jobs(&mut self) {
+        let mut done = Vec::new();
+        self.jobs.retain(|rx| match rx.try_recv() {
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+        });
+        for r in done {
+            match r {
+                Ok(file) => {
+                    self.invalidate(std::slice::from_ref(&file));
+                    if self.current_dir().ok().as_deref() == file.parent() {
+                        self.active_mut().pending_select = Some(file);
+                    }
+                    self.refresh_active();
+                }
+                Err(e) => self.job_error = Some(e),
+            }
+        }
+    }
+
     fn paste(&mut self) -> Result<(), String> {
+        self.sync_clipboard();
         let Some((is_cut, paths)) = self.clipboard.clone() else {
             return Err("clipboard is empty".into());
         };
@@ -1436,6 +1543,11 @@ impl Explorer {
         }
         if is_cut {
             self.clipboard = None;
+            // What was cut has moved, so it is no longer there to paste.
+            #[cfg(windows)]
+            if self.system_clipboard {
+                crate::winshell::clear_clipboard();
+            }
             self.invalidate(&paths);
         }
         self.invalidate(std::slice::from_ref(&dest));
@@ -1564,6 +1676,57 @@ impl Explorer {
     }
 }
 
+/// Zips `paths` into the new file `out`, each under its own name.
+fn write_zip(paths: &[PathBuf], out: &Path) -> Result<(), String> {
+    let file = fs::File::create_new(out).map_err(|e| format!("could not compress: {e}"))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let mut result = Ok(());
+    for p in paths {
+        let Some(name) = p.file_name() else { continue };
+        result = add_to_zip(&mut zip, p, &name.to_string_lossy());
+        if result.is_err() {
+            break;
+        }
+    }
+    let result = result.and_then(|()| zip.finish().map(|_| ()).map_err(|e| e.to_string()));
+    result.map_err(|e| {
+        // A half-written archive is no use.
+        let _ = fs::remove_file(out);
+        format!("could not compress: {e}")
+    })
+}
+
+/// Adds a file, or a folder and all in it, as `name`.
+fn add_to_zip(zip: &mut zip::ZipWriter<fs::File>, path: &Path, name: &str) -> Result<(), String> {
+    use chrono::{Datelike, Timelike};
+    let at = |e: std::io::Error| format!("{}: {e}", path.display());
+    let meta = fs::symlink_metadata(path).map_err(at)?;
+    let mut options = zip::write::SimpleFileOptions::default().large_file(meta.len() >= u32::MAX as u64);
+    if let Ok(t) = meta.modified() {
+        let t: chrono::DateTime<chrono::Local> = t.into();
+        let stamp = zip::DateTime::from_date_and_time(t.year() as u16, t.month() as u8, t.day() as u8, t.hour() as u8, t.minute() as u8, t.second() as u8);
+        if let Ok(stamp) = stamp {
+            options = options.last_modified_time(stamp);
+        }
+    }
+    // A link to a folder is not followed: it may lead back up to itself.
+    if meta.file_type().is_symlink() && path.is_dir() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        zip.add_directory(name, options).map_err(|e| e.to_string())?;
+        for child in fs::read_dir(path).map_err(at)? {
+            let child = child.map_err(at)?;
+            add_to_zip(zip, &child.path(), &format!("{name}/{}", child.file_name().to_string_lossy()))?;
+        }
+    } else {
+        let mut from = fs::File::open(path).map_err(at)?;
+        zip.start_file(name, options).map_err(|e| e.to_string())?;
+        std::io::copy(&mut from, zip).map_err(at)?;
+    }
+    Ok(())
+}
+
 fn join_errors(errors: Vec<String>) -> Result<(), String> {
     if errors.is_empty() {
         Ok(())
@@ -1575,6 +1738,32 @@ fn join_errors(errors: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn compress_and_shortcut() {
+        let root = std::env::temp_dir().join(format!("dirtle-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub dir")).unwrap();
+        for name in ["-dash.txt", "@at.txt", "caf\u{e9} \u{65e5}\u{672c}.txt"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        fs::write(root.join("sub dir").join("in.txt"), "in").unwrap();
+        let paths: Vec<PathBuf> = ["-dash.txt", "@at.txt", "caf\u{e9} \u{65e5}\u{672c}.txt", "sub dir"].iter().map(|n| root.join(n)).collect();
+        let out = root.join("all.zip");
+        write_zip(&paths, &out).unwrap();
+
+        let back = root.join("back");
+        zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap().extract(&back).unwrap();
+        for p in &paths {
+            assert!(back.join(p.file_name().unwrap()).exists(), "{} is missing", p.display());
+        }
+
+        let link = root.join("x.lnk");
+        crate::winshell::create_shortcut(&paths[0], &link).unwrap();
+        assert!(link.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn squarify_tiles_fill_bounds() {
@@ -1728,5 +1917,20 @@ mod view_tests {
         assert_eq!(ex.view, ViewMode::Types);
         ex.apply(Action::ToggleTypes).unwrap();
         assert_eq!(ex.view, ViewMode::Blocks, "it goes back where it came from");
+    }
+}
+
+/// Uses the real clipboard, so it is run by hand: `cargo test -- --ignored real_clipboard`.
+#[cfg(all(test, windows))]
+mod clipboard_tests {
+    #[test]
+    #[ignore]
+    fn real_clipboard_round_trip() {
+        let paths = vec![std::path::PathBuf::from(r"C:\Windows\win.ini"), std::path::PathBuf::from("C:\\caf\u{e9} \u{65e5}")];
+        for cut in [true, false] {
+            crate::winshell::write_files(&paths, cut).unwrap();
+            assert_eq!(crate::winshell::read_files(), Some((cut, paths.clone())));
+        }
+        crate::winshell::write_files(&paths[..1], false).unwrap();
     }
 }
